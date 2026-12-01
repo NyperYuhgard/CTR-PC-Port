@@ -22,6 +22,30 @@ void CS_Credits_AnimateCreditGhost(struct Instance *dst, struct Instance *src, i
 
 	dst->alphaScale = (index + 1) * 630;
 
+#if defined(CTR_NATIVE)
+	// Retail packs Model/ModelHeader copies into 0x18/0x80-byte slots as raw
+	// 32-bit ints. Native structs are larger (64-bit pointers), so use real
+	// storage and copy whole structs.
+	enum { GHOST_MAX_HEADERS = 8 };
+	static struct Model s_ghostModel[5];
+	static struct ModelHeader s_ghostHeaders[5][GHOST_MAX_HEADERS];
+
+	if (index < 0 || index >= 5 || src->model == NULL)
+		return;
+
+	struct Model *localModel = &s_ghostModel[index];
+	struct Model *srcModel = src->model;
+	*localModel = *srcModel;
+	dst->model = localModel;
+
+	int n = srcModel->numHeaders;
+	if (n > GHOST_MAX_HEADERS)
+		n = GHOST_MAX_HEADERS;
+	localModel->headers = s_ghostHeaders[index];
+	for (int i = 0; i < n; i++)
+		s_ghostHeaders[index][i] = srcModel->headers[i];
+	return;
+#else
 	struct Model *localModel = (struct Model *)co->data_0x18_0x5[index].data;
 	dst->model = localModel;
 
@@ -65,4 +89,5 @@ void CS_Credits_AnimateCreditGhost(struct Instance *dst, struct Instance *src, i
 			d[15] = s[15];
 		}
 	}
+#endif
 }

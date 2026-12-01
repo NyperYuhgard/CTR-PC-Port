@@ -113,6 +113,18 @@ void CS_Credits_Init(void)
 
 	creditsBSS.numStrings = creditsDst->numStrings;
 
+#if defined(CTR_NATIVE)
+	// The file stores 32-bit offsets; native pointers are 64-bit, so widen
+	// into a separate pointer table instead of reading offsets as pointers.
+	static char *s_creditsPtrStrings[256];
+	const u32 *offs = (const u32 *)CREDITSHEADER_GETSTRINGS(creditsDst);
+	if (creditsBSS.numStrings > 256)
+		creditsBSS.numStrings = 256;
+	char **ptrStrings = s_creditsPtrStrings;
+	creditsBSS.ptrStrings = ptrStrings;
+	for (i = 0; i < creditsBSS.numStrings; i++)
+		ptrStrings[i] = (char *)creditsDst + offs[i];
+#else
 	char **ptrStrings = (char **)CREDITSHEADER_GETSTRINGS(creditsDst);
 	creditsBSS.ptrStrings = ptrStrings;
 
@@ -120,6 +132,7 @@ void CS_Credits_Init(void)
 	{
 		ptrStrings[i] = (char *)creditsDst + (uintptr_t)ptrStrings[i];
 	}
+#endif
 
 	creditsObj->credits_posY = 340;
 	creditsObj->credits_topString = ptrStrings[0x14];
