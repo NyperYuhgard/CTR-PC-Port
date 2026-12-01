@@ -202,7 +202,7 @@ internal void Platform_HandleKey(int key, char down)
 #endif
 }
 
-void Platform_Init(const char *title, int width, int height)
+int Platform_Init(const char *title, int width, int height)
 {
         char windowName[128];
 
@@ -213,9 +213,43 @@ void Platform_Init(const char *title, int width, int height)
 
         if (SDL_Init(SDL_INIT_VIDEO) == 0)
         {
-                Platform_LogError("[CTR Native] Failed to initialise SDL\n");
-                Platform_LogShutdown();
-                return;
+                char msg[512];
+                const char *err = SDL_GetError();
+                int recovered = 0;
+
+#if defined(__linux__)
+                /* The automatic video driver pick can fail (e.g. Wayland session without
+                 * a usable Wayland driver, or XWayland only). Try them explicitly. */
+                if (SDL_GetHint(SDL_HINT_VIDEO_DRIVER) == NULL)
+                {
+                        static const char *const drivers[] = { "x11", "wayland" };
+                        size_t i;
+
+                        for (i = 0; i < sizeof(drivers) / sizeof(drivers[0]) && !recovered; i++)
+                        {
+                                SDL_SetHint(SDL_HINT_VIDEO_DRIVER, drivers[i]);
+                                if (SDL_Init(SDL_INIT_VIDEO) != 0)
+                                {
+                                        Platform_Log("[CTR Native] SDL video driver fallback: %s\n", drivers[i]);
+                                        recovered = 1;
+                                }
+                        }
+                        if (!recovered)
+                                SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+                }
+#endif
+                if (!recovered)
+                {
+                        snprintf(msg, sizeof(msg), "[CTR Native] Failed to initialise SDL: %s\n", err != NULL && err[0] != '\0' ? err : "(no error message)");
+                        Platform_LogError("%s", msg);
+#if defined(__linux__)
+                        Platform_LogError("[CTR Native] No usable video driver. If you built from source, install the X11/Wayland development packages "
+                                          "(e.g. libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libwayland-dev libxkbcommon-dev) "
+                                          "and rebuild from a clean build directory. Also make sure DISPLAY or WAYLAND_DISPLAY is set.\n");
+#endif
+                        Platform_LogShutdown();
+                        return 0;
+                }
         }
 
         s_platformInitialized = 1;
@@ -224,19 +258,20 @@ void Platform_Init(const char *title, int width, int height)
         {
                 Platform_LogError("[CTR Native] Failed to initialise window\n");
                 Platform_Shutdown();
-                return;
+                return 0;
         }
 
         if (!NativeRenderer_InitialisePSX())
         {
                 Platform_LogError("[CTR Native] Failed to initialise PSX renderer state\n");
                 Platform_Shutdown();
-                return;
+                return 0;
         }
 
         atexit(Platform_Shutdown);
         SDL_HideCursor();
         Platform_InputInit();
+        return 1;
 }
 
 void Platform_Shutdown(void)
