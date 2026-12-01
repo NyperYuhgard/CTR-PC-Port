@@ -1,3 +1,4 @@
+#include <math.h>
 #include <platform/native_input.h>
 
 #include <common.h>
@@ -326,6 +327,37 @@ internal s32 NativeInput_ControllerButtonState(SDL_Gamepad *controller, s32 butt
 	return SDL_GetGamepadButton(controller, (SDL_GamepadButton)buttonOrAxis) * 32767;
 }
 
+/*
+ * Modern gamepad sticks have a circular range, so on a diagonal each axis only
+ * reaches ~70% (0.707) of full deflection. The PSX pad (and emulators) report
+ * a square range, where a diagonal can reach full deflection on both axes.
+ * Stretch the circle onto the square: scale both axes by r / max(|x|,|y|).
+ */
+internal void NativeInput_CircleToSquare(s32 *x, s32 *y)
+{
+	float fx = (float)*x / 32768.0f;
+	float fy = (float)*y / 32768.0f;
+	float ax = fabsf(fx);
+	float ay = fabsf(fy);
+	float m = ax > ay ? ax : ay;
+	float r;
+
+	if (m <= 0.0f)
+		return;
+
+	r = sqrtf(fx * fx + fy * fy);
+	fx *= r / m;
+	fy *= r / m;
+
+	if (fx > 1.0f) fx = 1.0f;
+	if (fx < -1.0f) fx = -1.0f;
+	if (fy > 1.0f) fy = 1.0f;
+	if (fy < -1.0f) fy = -1.0f;
+
+	*x = (s32)(fx * 32767.0f);
+	*y = (s32)(fy * 32767.0f);
+}
+
 internal u8 NativeInput_AxisToByte(s32 axis)
 {
 	s32 value = (axis / 256) + 128;
@@ -400,10 +432,20 @@ internal void NativeInput_ApplyController(s32 slot)
 	}
 
 	NativeInput_SetSnapshotButtons(snapshot, buttons);
-	snapshot->analog[0] = NativeInput_AxisToByte(NativeInput_ControllerButtonState(controller, mapping->gc_axis_right_x));
-	snapshot->analog[1] = NativeInput_AxisToByte(NativeInput_ControllerButtonState(controller, mapping->gc_axis_right_y));
-	snapshot->analog[2] = NativeInput_AxisToByte(NativeInput_ControllerButtonState(controller, mapping->gc_axis_left_x));
-	snapshot->analog[3] = NativeInput_AxisToByte(NativeInput_ControllerButtonState(controller, mapping->gc_axis_left_y));
+	{
+		s32 rx = NativeInput_ControllerButtonState(controller, mapping->gc_axis_right_x);
+		s32 ry = NativeInput_ControllerButtonState(controller, mapping->gc_axis_right_y);
+		s32 lx = NativeInput_ControllerButtonState(controller, mapping->gc_axis_left_x);
+		s32 ly = NativeInput_ControllerButtonState(controller, mapping->gc_axis_left_y);
+
+		NativeInput_CircleToSquare(&rx, &ry);
+		NativeInput_CircleToSquare(&lx, &ly);
+
+		snapshot->analog[0] = NativeInput_AxisToByte(rx);
+		snapshot->analog[1] = NativeInput_AxisToByte(ry);
+		snapshot->analog[2] = NativeInput_AxisToByte(lx);
+		snapshot->analog[3] = NativeInput_AxisToByte(ly);
+	}
 }
 
 internal u16 NativeInput_ReadKeyboardMapping(const struct NativeInputKeyboardMapping *mapping)
