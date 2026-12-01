@@ -3,7 +3,7 @@
 // NOTE(aalhendi): ASM-verified NTSC-U 926 0x800ac638-0x800ac6b4.
 void RB_Potion_OnShatter_TeethSearch(struct Instance *inst)
 {
-#define SPS ((struct ScratchpadStruct *)0x1f800108)
+#define SPS CTR_SCRATCHPAD_PTR(struct ScratchpadStruct, 0x108)
 
 	SPS->Input1.pos[0] = (s16)inst->matrix.t[0];
 	SPS->Input1.pos[1] = (s16)inst->matrix.t[1];
@@ -12,8 +12,8 @@ void RB_Potion_OnShatter_TeethSearch(struct Instance *inst)
 	SPS->Input1.hitRadiusSquared = 0x19000;
 	SPS->Input1.modelID = inst->model->id;
 
-	SPS->Union.ThBuckColl.thread = inst->thread;
-	SPS->Union.ThBuckColl.funcCallback = RB_Potion_OnShatter_TeethCallback;
+	SPS_SET_THBUCK_THREAD(SPS, inst->thread);
+	SPS_SET_THBUCK_CALLBACK(SPS, RB_Potion_OnShatter_TeethCallback);
 
 	PROC_StartSearch_Self(SPS);
 }

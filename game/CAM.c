@@ -42,7 +42,8 @@ static int CAM_SkyboxGlow_ScreenX(int screenWidth, int ratio)
 
 static int CAM_SkyboxGlow_Div2TowardZero(int value)
 {
-        return (value + ((u32)value >> 31)) >> 1;
+        /* arithmetic shift: the u32 sum must be cast back to s32 or negative values become huge positives */
+        return (s32)((u32)value + ((u32)value >> 31)) >> 1;
 }
 
 static int CAM_SkyboxGlow_CalcCenterY(struct PushBuffer *pb)
@@ -83,7 +84,7 @@ static void CAM_SkyboxGlow_EmitG3(struct PrimMem *primMem, u_long *ot, u32 color
         prim[4] = xy1;
         prim[5] = color2 & 0xffffff;
         prim[6] = xy2;
-        prim[0] = *ot | 0x06000000;
+        prim[0] = (*ot & 0x00ffffffu) | 0x06000000u;
         *ot = CAM_SkyboxGlow_PrimAddr(prim);
 
         primMem->curr = prim + 7;
@@ -101,7 +102,7 @@ static void CAM_SkyboxGlow_EmitG4(struct PrimMem *primMem, u_long *ot, u32 color
         prim[6] = xy2;
         prim[7] = color3 & 0xffffff;
         prim[8] = xy3;
-        prim[0] = *ot | 0x08000000;
+        prim[0] = (*ot & 0x00ffffffu) | 0x08000000u;
         *ot = CAM_SkyboxGlow_PrimAddr(prim);
 
         primMem->curr = prim + 9;
@@ -115,7 +116,7 @@ static void CAM_SkyboxGlow_EmitF3(struct PrimMem *primMem, u_long *ot, u32 color
         prim[2] = xy0;
         prim[3] = xy1;
         prim[4] = xy2;
-        prim[0] = *ot | 0x04000000;
+        prim[0] = (*ot & 0x00ffffffu) | 0x04000000u;
         *ot = CAM_SkyboxGlow_PrimAddr(prim);
 
         primMem->curr = prim + 5;
@@ -130,7 +131,7 @@ static void CAM_SkyboxGlow_EmitF4(struct PrimMem *primMem, u_long *ot, u32 color
         prim[3] = xy1;
         prim[4] = xy2;
         prim[5] = xy3;
-        prim[0] = *ot | 0x05000000;
+        prim[0] = (*ot & 0x00ffffffu) | 0x05000000u;
         *ot = CAM_SkyboxGlow_PrimAddr(prim);
 
         primMem->curr = prim + 6;
@@ -353,7 +354,7 @@ void CAM_ClearScreen(struct GameTracker *gGT)
                         *(int *)&tile->r0 = *(int *)&level1->clearColor[0].rgb[0];
                         tile->code = 0x2;
 
-                        tile->tag = *(u32 *)endOT | 0x3000000;
+                        tile->tag = (*(u32 *)endOT & 0x00ffffffu) | 0x3000000;
                         *(u32 *)endOT = CtrGpu_PrimToOTLink24(tile);
 
                         tile++;
@@ -371,7 +372,7 @@ void CAM_ClearScreen(struct GameTracker *gGT)
                         *(int *)&tile->r0 = *(int *)&level1->clearColor[1].rgb[0];
                         tile->code = 0x2;
 
-                        tile->tag = *(u32 *)endOT | 0x3000000;
+                        tile->tag = (*(u32 *)endOT & 0x00ffffffu) | 0x3000000;
                         *(u32 *)endOT = CtrGpu_PrimToOTLink24(tile);
 
                         tile++;
@@ -424,10 +425,12 @@ int CAM_Path_GetNumPoints(void)
                 return 0;
 
         ptrSpawnType1 = level1->ptrSpawnType1;
-        if (ptrSpawnType1->count < 3)
+        if (ptrSpawnType1 == NULL || ptrSpawnType1->count < 3)
                 return 0;
 
         void **ptrs = ST1_GETPOINTERS(ptrSpawnType1);
+        if (ptrs == NULL)
+                return 0;
         introCam = ptrs[ST1_CAMERA_PATH];
         if (introCam == NULL)
                 return 0;
@@ -463,8 +466,15 @@ u8 CAM_Path_Move(int frameIndex, s16 *position, s16 *rotation, s16 *getPath)
         if (frame >= numPos)
                 return 0;
 
+        if (sdata->gGT->level1 == NULL || sdata->gGT->level1->ptrSpawnType1 == NULL)
+                return 0;
+
         void **ptrs = ST1_GETPOINTERS(sdata->gGT->level1->ptrSpawnType1);
+        if (ptrs == NULL)
+                return 0;
         ptrCam = ptrs[ST1_CAMERA_PATH];
+        if (ptrCam == NULL)
+                return 0;
 
         pathNumNode = (u16)ptrCam[0];
         pathID = (u16)ptrCam[1];
@@ -507,7 +517,7 @@ void CAM_StartOfRace(struct CameraDC *cDC)
 
         if (hasFlyInCamera)
         {
-                int flyInData = (int)level1->ptr_restart_points;
+                char *flyInData = (char *)level1->ptr_restart_points;
                 cDC->unk94 = 0;
                 cDC->unk8C = 0;
 
@@ -650,7 +660,7 @@ static int CAM_FindClosestQuadblock_GetScratchpadWord(s16 *scratchpad, int halfw
 
 static void CAM_FindClosestQuadblock_SetCameraHitFlag(struct CameraDC *cDC, int value)
 {
-        *(int *)((u8 *)cDC + 0x3c) = value;
+        *(int *)&cDC->unk30fill[8] = value;
 }
 
 // NOTE(aalhendi): ASM-verified NTSC-U 926 0x800188a8-0x80018b18
@@ -692,12 +702,12 @@ void CAM_FindClosestQuadblock(s16 *scratchpad, struct CameraDC *cDC, struct Driv
 
         if ((gGT->level1 == NULL) || (gGT->level1->ptr_mesh_info == NULL) || (gGT->level1->ptr_mesh_info->bspRoot == NULL))
         {
-                CAM_FindClosestQuadblock_SetScratchpadWord(scratchpad, 0x16, 0);
+                SPS_SET_MESHINFO(((struct ScratchpadStruct *)scratchpad), NULL);
                 return;
         }
 
         meshInfo = gGT->level1->ptr_mesh_info;
-        CAM_FindClosestQuadblock_SetScratchpadWord(scratchpad, 0x16, (int)meshInfo);
+        SPS_SET_MESHINFO(((struct ScratchpadStruct *)scratchpad), meshInfo);
 
         if (cDC->ptrQuadBlock != NULL)
         {
@@ -718,7 +728,7 @@ void CAM_FindClosestQuadblock(s16 *scratchpad, struct CameraDC *cDC, struct Driv
 
         CAM_FindClosestQuadblock_SetCameraHitFlag(cDC, 1);
 
-        quad = (struct QuadBlock *)CAM_FindClosestQuadblock_GetScratchpadWord(scratchpad, 0x40);
+        quad = SPS_GET_SET2_QUAD((struct ScratchpadStruct *)scratchpad);
         cDC->ptrQuadBlock = quad;
         gGT->unk1cac[0] = quad - meshInfo->ptrQuadBlockArray;
 }
@@ -741,7 +751,7 @@ void CAM_StartLine_FlyIn_FixY(s16 *posRot)
         sps->Union.QuadBlockColl.qbFlagsWanted = 0x3000;
         sps->Union.QuadBlockColl.qbFlagsIgnored = 0;
         sps->Union.QuadBlockColl.searchFlags = 2;
-        sps->ptr_mesh_info = sdata->gGT->level1->ptr_mesh_info;
+        SPS_SET_MESHINFO(sps, sdata->gGT->level1->ptr_mesh_info);
 
         pos[0] = posRot[0];
         pos[1] = posRot[1];
@@ -791,7 +801,7 @@ static void CAM_FollowDriver_AngleAxis_TransformOffset(const s16 *offset, VECTOR
         gte_stlvnl(out);
 }
 
-void CAM_FollowDriver_AngleAxis(struct CameraDC *cDC, struct Driver *d, int scratchpad, s16 *pushBufferPos, s16 *pushBufferRot)
+void CAM_FollowDriver_AngleAxis(struct CameraDC *cDC, struct Driver *d, uintptr_t scratchpad, s16 *pushBufferPos, s16 *pushBufferRot)
 {
         MATRIX *axisMatrix = (MATRIX *)(scratchpad + 0x220);
         VECTOR *eye = (VECTOR *)(scratchpad + 0x240);
@@ -873,22 +883,22 @@ void CAM_StartLine_FlyIn(struct FlyInData *flyInData, s16 maxFrames, int frame, 
         s16 pathIndex = (s16)(count * frameRatio >> 0xc);
         if (pathIndex < countEnd - 1)
         {
-                pathEnd = (s16 *)(flyInData->ptrEnd + pathIndex * 6);
+                pathEnd = (s16 *)((char *)flyInData->ptrEnd + pathIndex * 6);
                 pathRatioEnd = frameRatio;
         }
         else
         {
-                pathEnd = (s16 *)(flyInData->ptrEnd + countEnd * 6 - 0xc);
+                pathEnd = (s16 *)((char *)flyInData->ptrEnd + countEnd * 6 - 0xc);
                 pathRatioEnd = 0;
         }
 
         if (pathIndex < flyInData->frameCount2 - 1)
         {
-                pathStart = (s16 *)(flyInData->ptrStart + pathIndex * 6);
+                pathStart = (s16 *)((char *)flyInData->ptrStart + pathIndex * 6);
         }
         else
         {
-                pathStart = (s16 *)(flyInData->ptrStart + flyInData->frameCount2 * 6 - 0xc);
+                pathStart = (s16 *)((char *)flyInData->ptrStart + flyInData->frameCount2 * 6 - 0xc);
                 frameRatio = 0;
         }
 
@@ -1031,16 +1041,17 @@ u32 CAM_FollowDriver_TrackPath(struct CameraDC *cDC, s16 *pos, int speed, int up
 }
 
 // NOTE(aalhendi): ASM-verified NTSC-U 926 0x80019e7c-0x80019f58
-void CAM_LookAtPosition(int scratchpad, int *positions, s16 *desiredPos, s16 *desiredRot)
+void CAM_LookAtPosition(void *scratchpad, int *positions, s16 *desiredPos, s16 *desiredRot)
 {
+        u8 *sp = (u8 *)scratchpad;
         int dirX = desiredPos[0] - (positions[0] >> 8);
         int dirY = desiredPos[1] - ((positions[1] >> 8) + data.Spin360_heightOffset_driverPos[sdata->gGT->numPlyrCurrGame]);
         int dirZ = desiredPos[2] - (positions[2] >> 8);
 
         // Store dirX, dirY, dirZ in scratchpad
-        *(int *)(scratchpad + 0x24c) = dirX;
-        *(int *)(scratchpad + 0x250) = dirY;
-        *(int *)(scratchpad + 0x254) = dirZ;
+        *(int *)(sp + 0x24c) = dirX;
+        *(int *)(sp + 0x250) = dirY;
+        *(int *)(sp + 0x254) = dirZ;
 
         int distance = SquareRoot0_stub(CAM_MulLo(dirX, dirX) + CAM_MulLo(dirZ, dirZ));
 
@@ -1053,7 +1064,7 @@ void CAM_LookAtPosition(int scratchpad, int *positions, s16 *desiredPos, s16 *de
 }
 
 // NOTE(aalhendi): ASM-verified NTSC-U 926 0x80019f58-0x8001a054
-void CAM_FollowDriver_Spin360(struct CameraDC *cDC, int param_2, struct Driver *d, s16 *desiredPos, s16 *desiredRot)
+void CAM_FollowDriver_Spin360(struct CameraDC *cDC, void *param_2, struct Driver *d, s16 *desiredPos, s16 *desiredRot)
 {
         int ratio;
 
@@ -1108,7 +1119,7 @@ void CAM_SetDesiredPosRot(struct CameraDC *cDC, s16 *pos, s16 *rot)
 }
 
 // NOTE(aalhendi): ASM-verified NTSC-U 926 0x8001a0bc-0x8001b254.
-void CAM_FollowDriver_Normal(struct CameraDC *cDC, struct Driver *d, s16 *pushBuffer, int scratchpad, struct ZoomData *zoom)
+void CAM_FollowDriver_Normal(struct CameraDC *cDC, struct Driver *d, s16 *pushBuffer, u8 *scratchpad, struct ZoomData *zoom)
 {
         struct PushBuffer *pb = (struct PushBuffer *)pushBuffer;
         struct GameTracker *gGT = sdata->gGT;
@@ -1217,7 +1228,7 @@ void CAM_FollowDriver_Normal(struct CameraDC *cDC, struct Driver *d, s16 *pushBu
         *(s16 *)(scratchpad + 0x210) = cDC->desiredRot[0] * -2;
 
         // convert 3 rotation shorts into rotation matrix
-        ConvertRotToMatrix(scratchpad + 0x220, scratchpad + 0x20c);
+        ConvertRotToMatrix((MATRIX *)(scratchpad + 0x220), (s16 *)(scratchpad + 0x20c));
 
         if (((cDC->flags & 0x80) != 0) && (x = (int)((u32)d->fireSpeedCap << 0x10) >> 0x14, *(int *)&cDC->unk_b8[4] < x))
         {
@@ -1302,7 +1313,7 @@ void CAM_FollowDriver_Normal(struct CameraDC *cDC, struct Driver *d, s16 *pushBu
         *(u16 *)(scratchpad + 0x20e) = (d->rotCurr.w + d->angle + d->turnAngleCurr + 0x800 + sVar10) & 0xfff;
 
         // convert 3 rotation shorts into rotation matrix
-        ConvertRotToMatrix(scratchpad + 0x220, scratchpad + 0x20c);
+        ConvertRotToMatrix((MATRIX *)(scratchpad + 0x220), (s16 *)(scratchpad + 0x20c));
 
         // if racer is not damaged,
         // slight-down view angle
@@ -1352,16 +1363,16 @@ void CAM_FollowDriver_Normal(struct CameraDC *cDC, struct Driver *d, s16 *pushBu
                 *(int *)(scratchpad + 0x248) = (int)pb->pos[2];
 
                 // reset camera interpolation
-                *(s16 *)((int)cDC + 0xc0) = 0;
-                *(s16 *)((int)cDC + 0xc2) = 0;
+                *(s16 *)&cDC->unk_c0 = 0;
+                *((s16 *)&cDC->unk_c0 + 1) = 0;
                 cDC->framesZoomingOut = 0;
         }
 
         if (state == KS_ENGINE_REVVING)
         {
                 // reset camera interpolation
-                *(s16 *)((int)cDC + 0xc0) = 0;
-                *(s16 *)((int)cDC + 0xc2) = 0;
+                *(s16 *)&cDC->unk_c0 = 0;
+                *((s16 *)&cDC->unk_c0 + 1) = 0;
                 cDC->framesZoomingOut = 0;
         }
 
@@ -1388,14 +1399,14 @@ void CAM_FollowDriver_Normal(struct CameraDC *cDC, struct Driver *d, s16 *pushBu
 
                 if (cDC->BlastedLerp.boolLerpPending == 0)
                 {
-                        *(s16 *)((int)cDC + 0xc8) = cDC->unkTriplet3[1] - cDC->unkTriplet2[1];
-                        *(s16 *)((int)cDC + 0xca) = cDC->unkTriplet2[1] - (d->quadBlockHeight >> 8);
+                        cDC->BlastedLerp.unkOffset[0] = cDC->unkTriplet3[1] - cDC->unkTriplet2[1];
+                        cDC->BlastedLerp.unkOffset[1] = cDC->unkTriplet2[1] - (d->quadBlockHeight >> 8);
                 }
 
                 cDC->BlastedLerp.boolLerpPending = 1;
 
                 if (((int)cDC->unkTriplet2[1] < *(int *)(scratchpad + 0x244)) &&
-                    (x = (int)*(s16 *)((int)cDC + 0xca) + (d->quadBlockHeight >> 8), x < *(int *)(scratchpad + 0x244)))
+                    (x = (int)cDC->BlastedLerp.unkOffset[1] + (d->quadBlockHeight >> 8), x < *(int *)(scratchpad + 0x244)))
                 {
                         *(int *)(scratchpad + 0x244) = x;
                 }
@@ -1441,37 +1452,37 @@ void CAM_FollowDriver_Normal(struct CameraDC *cDC, struct Driver *d, s16 *pushBu
 
                         // decrease frame countdown
 #ifdef CTR_NATIVE
-{ static int s_60fpsBlastedLerp = 0; if (!IS_NATIVE_60FPS || (s_60fpsBlastedLerp ^= 1)) cDC->BlastedLerp.framesRemaining--; }
+{ if FRAME_GATE_TICK() cDC->BlastedLerp.framesRemaining--; }
 #else
 cDC->BlastedLerp.framesRemaining--;
 #endif
                 }
         }
 
-        CAM_FindClosestQuadblock(scratchpad, cDC, d, scratchpad + 0x240);
+        CAM_FindClosestQuadblock((s16 *)scratchpad, cDC, d, (s16 *)(scratchpad + 0x240));
+
+        struct QuadBlock *camQuadHit = SPS_GET_SET2_QUAD((struct ScratchpadStruct *)scratchpad);
 
         if ((*(s16 *)(scratchpad + 0x3e) == 0) ||
-
-            // quadblock->quadFlags & 0x4100
-            ((*(u16 *)(*(int *)(scratchpad + 0x80) + 0x12) & 0x4100) != 0))
+            (camQuadHit != NULL && ((camQuadHit->quadFlags & 0x4100) != 0)))
         {
                 if (*(int *)(scratchpad + 0x244) < (int)cDC->framesZoomingOut + (d->posCurr.y >> 8))
                 {
-                        *(s16 *)((int)cDC + 0xc2) = 8;
-                        *(s16 *)((int)cDC + 0xc0) = cDC->framesZoomingOut;
+                        *((s16 *)&cDC->unk_c0 + 1) = 8;
+                        *(s16 *)&cDC->unk_c0 = cDC->framesZoomingOut;
                         *(int *)(scratchpad + 0x244) = (int)cDC->framesZoomingOut + (d->posCurr.y >> 8);
 
                         goto LAB_8001ab04;
                 }
 
-                *(s16 *)((int)cDC + 0xc2) = 8;
-                *(s16 *)((int)cDC + 0xc0) = *(s16 *)(scratchpad + 0x244) - (s16)(d->posCurr.y >> 8);
+                *((s16 *)&cDC->unk_c0 + 1) = 8;
+                *(s16 *)&cDC->unk_c0 = *(s16 *)(scratchpad + 0x244) - (s16)(d->posCurr.y >> 8);
         }
 
         else
         {
-                // quadblock->terrainFlags
-                state = *(char *)(*(int *)(scratchpad + 0x80) + 0x38);
+                // quadblock->terrain_type
+                state = camQuadHit != NULL ? camQuadHit->terrain_type : 0;
 
                 // Mud, Water, or FastWater
                 if (((state == 0xe) || (state == 4)) || (state == 0xd))
@@ -1485,14 +1496,14 @@ cDC->BlastedLerp.framesRemaining--;
                         *(int *)(scratchpad + 0x244) = x;
                 }
 
-                x = (int)*(s16 *)((int)cDC + 0xc2);
+                x = (int)*((s16 *)&cDC->unk_c0 + 1);
                 if (x != 0)
                 {
                         *(int *)(scratchpad + 0x244) =
 
-                            (8 - x) * *(int *)(scratchpad + 0x244) + x * ((int)*(s16 *)((int)cDC + 0xc0) + (d->posCurr.y >> 8)) >> 3;
+                            (8 - x) * *(int *)(scratchpad + 0x244) + x * ((int)*(s16 *)&cDC->unk_c0 + (d->posCurr.y >> 8)) >> 3;
 
-                        *(s16 *)((int)cDC + 0xc2) += -1;
+                        *((s16 *)&cDC->unk_c0 + 1) += -1;
                 }
         }
         cDC->framesZoomingOut = *(s16 *)(scratchpad + 0x244) - (d->posCurr.y >> 8);
@@ -1506,7 +1517,7 @@ LAB_8001ab04:
 
         if (cDC->BlastedLerp.boolLerpPending != 0)
         {
-                *(int *)(scratchpad + 0x25c) = *(int *)(scratchpad + 0x244) + (int)*(s16 *)((int)cDC + 0xc8);
+                *(int *)(scratchpad + 0x25c) = *(int *)(scratchpad + 0x244) + (int)cDC->BlastedLerp.unkOffset[0];
         }
 
         if (d->kartState == KS_MASK_GRABBED)
@@ -1557,9 +1568,9 @@ LAB_8001ab04:
         *(int *)(scratchpad + 0x218) = *(int *)(scratchpad + 0x244) - (int)pb->pos[1];
         *(int *)(scratchpad + 0x21c) = *(int *)(scratchpad + 0x248) - (int)pb->pos[2];
 
-        cDC->unkTriplet1[0] -= (*(int *)(scratchpad + 0x240) - *(int *)((int)cDC + 0x58));
-        cDC->unkTriplet1[1] -= (*(int *)(scratchpad + 0x244) - *(int *)((int)cDC + 0x5c));
-        cDC->unkTriplet1[2] -= (*(int *)(scratchpad + 0x248) - *(int *)((int)cDC + 0x60));
+        cDC->unkTriplet1[0] -= (*(int *)(scratchpad + 0x240) - cDC->unkTriplet2[0]);
+        cDC->unkTriplet1[1] -= (*(int *)(scratchpad + 0x244) - cDC->unkTriplet2[1]);
+        cDC->unkTriplet1[2] -= (*(int *)(scratchpad + 0x248) - cDC->unkTriplet2[2]);
 
         if (cDC->unkTriplet1[0] > 2)
                 cDC->unkTriplet1[0] = 2;
@@ -1638,7 +1649,6 @@ LAB_8001ab04:
                         // get camera path from level
                         struct SpawnType1 *st1 = gGT->level1->ptrSpawnType1;
                         void **pointers = ST1_GETPOINTERS(st1);
-                        x = pointers[ST1_CAMERA_PATH];
                         int flyInDone = 0;
 
                         // No camera + No ghosts (battle maps)
@@ -1652,8 +1662,9 @@ LAB_8001ab04:
                         // run fly-in animation
                         else
                         {
-                                flyInData.ptrEnd = x + 0x354;
-                                flyInData.ptrStart = x;
+                                char *camPath = (char *)pointers[ST1_CAMERA_PATH];
+                                flyInData.ptrEnd = (s16 *)(camPath + 0x354);
+                                flyInData.ptrStart = (s16 *)camPath;
                                 flyInData.frameCount1 = 0x96;
                                 flyInData.frameCount2 = 0x8e;
 
@@ -1697,7 +1708,7 @@ LAB_8001ab04:
         *(int *)(scratchpad + 0x244) = (int)pb->pos[1];
         *(int *)(scratchpad + 0x248) = (int)pb->pos[2];
 
-        CAM_FindClosestQuadblock(scratchpad, cDC, d, scratchpad + 0x240);
+        CAM_FindClosestQuadblock((s16 *)scratchpad, cDC, d, (s16 *)(scratchpad + 0x240));
 
         x = cDC->frameCounterTransition;
         iVar14 = cDC->frameCounterTransition;
@@ -1778,7 +1789,7 @@ LAB_8001ab04:
         Countdown8E:
 
 #ifdef CTR_NATIVE
-{ static int s_60fpsCamUnk8E = 0; if (!IS_NATIVE_60FPS || (s_60fpsCamUnk8E ^= 1)) cDC->unk8E--; }
+{ if FRAME_GATE_TICK() cDC->unk8E--; }
 #else
 cDC->unk8E--;
 #endif
@@ -1857,7 +1868,7 @@ void CAM_ThTick(struct Thread *t)
         int iVar25;
 
         struct GameTracker *gGT = sdata->gGT;
-        scratchpad = (s16 *)0x1f800108;
+        scratchpad = CTR_SCRATCHPAD_PTR(s16, 0x108);
         cDC = (struct CameraDC *)t->inst;
         d = cDC->driverToFollow;
         pb = cDC->pushBuffer;
@@ -1933,7 +1944,7 @@ void CAM_ThTick(struct Thread *t)
                         uVar16 = (u32)*psVar20;
 
                         // +2 to include respawnPoint and modeID
-                        psVar20 = (s16 *)((int)psVar19 + data.EndOfRace_Camera_Size[iVar7] + 2);
+                        psVar20 = (s16 *)((uintptr_t)psVar19 + data.EndOfRace_Camera_Size[iVar7] + 2);
 
                         psVar15 = &gGT->level1->ptr_restart_points[uVar16];
 
@@ -1987,10 +1998,10 @@ void CAM_ThTick(struct Thread *t)
                 pb->rot[1] = psVar21[5];
                 pb->rot[2] = psVar21[6];
                 *(s16 *)&cDC->action = *psVar19;
-                *(s16 *)((int)&cDC->action + 2) = psVar21[2];
+                *(s16 *)((char *)&cDC->action + 2) = psVar21[2];
                 *(s16 *)&cDC->mode = psVar21[3];
                 *(s16 *)&cDC->unk0xC = psVar21[4];
-                *(s16 *)((int)&cDC->unk0xC + 2) = psVar21[5];
+                *(s16 *)((char *)&cDC->unk0xC + 2) = psVar21[5];
                 cDC->desiredRot[0] = psVar21[6];
                 break;
         case 4:
@@ -2092,7 +2103,7 @@ SkipNewCameraEOR:
                         if (sVar6 == 4)
                         {
                         LAB_8001c11c:
-                                CAM_LookAtPosition((int)scratchpad, (int *)&d->posCurr.x, &pb->pos[0], &pb->rot[0]);
+                                CAM_LookAtPosition(scratchpad, (int *)&d->posCurr.x, &pb->pos[0], &pb->rot[0]);
                                 psVar21 = scratchpad;
                         LAB_8001c128:
                                 scratchpad = psVar21;
@@ -2102,7 +2113,7 @@ SkipNewCameraEOR:
                                 psVar21 = scratchpad;
                                 if (sVar6 == 10)
                                 {
-                                        CAM_FollowDriver_Spin360(cDC, (int)0x1f800108, d, (s16 *)pb->pos, (s16 *)pb->rot);
+                                        CAM_FollowDriver_Spin360(cDC, CTR_SCRATCHPAD_PTR(void, 0x108), d, (s16 *)pb->pos, (s16 *)pb->rot);
                                         goto LAB_8001c128;
                                 }
                                 if (sVar6 != 0xb)
@@ -2194,7 +2205,7 @@ SkipNewCameraEOR:
                                                 pb->rot[1] = 0;
                                                 pb->rot[2] = 0;
                                                 pb->rot[0] = sVar6 + 0x400;
-                                                psVar21 = (s16 *)0x1f800108;
+                                                psVar21 = CTR_SCRATCHPAD_PTR(s16, 0x108);
                                                 if ((cDC->flags & 0x40) != 0)
                                                 {
                                                         pb->rot[1] = d->angle + 0x800;
@@ -2223,7 +2234,7 @@ SkipNewCameraEOR:
                                                                 {
                                                                         cDC->flags = cDC->flags | 9;
                                                                 }
-                                                                CAM_FollowDriver_AngleAxis(cDC, d, (int)0x1f800108, pb->pos, pb->rot);
+                                                                CAM_FollowDriver_AngleAxis(cDC, d, (uintptr_t)CTR_SCRATCHPAD_PTR(void, 0x108), pb->pos, pb->rot);
                                                         }
                                                         else
                                                         {
@@ -2231,36 +2242,36 @@ SkipNewCameraEOR:
                                                                 {
                                                                         cDC->flags = cDC->flags | 9;
                                                                 }
-                                                                CAM_FollowDriver_Normal(cDC, d, pb->pos, 0x1f800108, (s16 *)ptrZoomData);
+                                                                CAM_FollowDriver_Normal(cDC, d, pb->pos, (u8 *)CTR_SCRATCHPAD_PTR(void, 0x108), (s16 *)ptrZoomData);
                                                         }
                                                         cDC->driver5B0_prevFrame = d->botData.botFlags;
                                                         goto LAB_8001c150;
                                                 }
-                                                if ((cDC->cameraMode == 9) || (psVar21 = (s16 *)0x1f800108, cDC->cameraMode == 0xd))
+                                                if ((cDC->cameraMode == 9) || (psVar21 = CTR_SCRATCHPAD_PTR(s16, 0x108), cDC->cameraMode == 0xd))
                                                 {
                                                         if ((gGT->level1->cnt_restart_points != 0) && ((gGT->gameMode1 & 0xf) == 0))
                                                         {
-                                                                uVar9 = CAM_FollowDriver_TrackPath(cDC, (s16 *)0x1f800390, *(s16 *)&cDC->unk_b0[0], 1);
+                                                                uVar9 = CAM_FollowDriver_TrackPath(cDC, CTR_SCRATCHPAD_PTR(s16, 0x390), *(s16 *)&cDC->unk_b0[0], 1);
 
                                                                 iVar7 = -0xc0;
                                                                 if (-1 < *(s16 *)&cDC->unk_b0[0])
                                                                         iVar7 = 0xc0;
 
-                                                                uVar10 = CAM_FollowDriver_TrackPath(cDC, (s16 *)0x1f800398, iVar7, 0);
+                                                                uVar10 = CAM_FollowDriver_TrackPath(cDC, CTR_SCRATCHPAD_PTR(s16, 0x398), iVar7, 0);
 
                                                                 // interpolate two rotations
 
                                                                 iVar8 = ((int)(((uVar10 - uVar9) + 0x800U & 0xfff) - 0x800) >> 1);
-                                                                *(s16 *)0x1f800314 = 0x800;
-                                                                *(s16 *)0x1f800316 = (s16)uVar9 + (s16)iVar8;
-                                                                *(s16 *)0x1f800318 = 0;
+                                                                *CTR_SCRATCHPAD_PTR(s16, 0x314) = 0x800;
+                                                                *CTR_SCRATCHPAD_PTR(s16, 0x316) = (s16)uVar9 + (s16)iVar8;
+                                                                *CTR_SCRATCHPAD_PTR(s16, 0x318) = 0;
 
                                                                 // interpolate two positions
-                                                                *(s16 *)0x1f800390 = (s16)((int)(*(s16 *)0x1f800390) + (int)(*(s16 *)0x1f800398) >> 1);
-                                                                *(s16 *)0x1f800392 = (s16)((int)(*(s16 *)0x1f800392) + (int)(*(s16 *)0x1f80039a) >> 1);
-                                                                *(s16 *)0x1f800394 = (s16)((int)(*(s16 *)0x1f800394) + (int)(*(s16 *)0x1f80039c) >> 1);
-                                                                ConvertRotToMatrix((MATRIX *)0x1f800328, (s16 *)0x1f800314);
-                                                                gte_SetRotMatrix((MATRIX *)0x1f800328);
+                                                                *CTR_SCRATCHPAD_PTR(s16, 0x390) = (s16)((int)(*CTR_SCRATCHPAD_PTR(s16, 0x390)) + (int)(*CTR_SCRATCHPAD_PTR(s16, 0x398)) >> 1);
+                                                                *CTR_SCRATCHPAD_PTR(s16, 0x392) = (s16)((int)(*CTR_SCRATCHPAD_PTR(s16, 0x392)) + (int)(*CTR_SCRATCHPAD_PTR(s16, 0x39a)) >> 1);
+                                                                *CTR_SCRATCHPAD_PTR(s16, 0x394) = (s16)((int)(*CTR_SCRATCHPAD_PTR(s16, 0x394)) + (int)(*CTR_SCRATCHPAD_PTR(s16, 0x39c)) >> 1);
+                                                                ConvertRotToMatrix(CTR_SCRATCHPAD_PTR(MATRIX, 0x328), CTR_SCRATCHPAD_PTR(s16, 0x314));
+                                                                gte_SetRotMatrix(CTR_SCRATCHPAD_PTR(MATRIX, 0x328));
                                                                 gte_ldv0((SVECTOR *)&cDC->transitionTo);
                                                                 gte_rtv0();
 
@@ -2285,9 +2296,9 @@ SkipNewCameraEOR:
                                         goto LAB_8001c128;
                                 }
 
-                                CAM_LookAtPosition((int)0x1f800108, (int *)&d->posCurr.x, &pb->pos[0], &pb->rot[0]);
+                                CAM_LookAtPosition(CTR_SCRATCHPAD_PTR(void, 0x108), (int *)&d->posCurr.x, &pb->pos[0], &pb->rot[0]);
 
-                                iVar7 = SquareRoot0_stub((*(int *)0x1f800354) * (*(int *)0x1f800354) + (*(int *)0x1f80035c) * (*(int *)0x1f80035c));
+                                iVar7 = SquareRoot0_stub((*CTR_SCRATCHPAD_PTR(int, 0x354)) * (*CTR_SCRATCHPAD_PTR(int, 0x354)) + (*CTR_SCRATCHPAD_PTR(int, 0x35c)) * (*CTR_SCRATCHPAD_PTR(int, 0x35c)));
                                 iVar17 = (int)(cDC->transitionTo).pos[0];
                                 iVar24 = (iVar7 - (cDC->transitionTo).pos[1]) * iVar17;
                                 iVar8 = (int)(cDC->transitionTo).pos[2];
@@ -2315,43 +2326,43 @@ SkipNewCameraEOR:
                                 pb->distanceToScreen_PREV = pb->distanceToScreen_CURR + iVar7;
                         }
 
-                        *(int *)0x1f800348 = (int)pb->pos[0];
-                        *(int *)0x1f80034c = (int)pb->pos[1];
-                        *(int *)0x1f800350 = (int)pb->pos[2];
+                        *CTR_SCRATCHPAD_PTR(int, 0x348) = (int)pb->pos[0];
+                        *CTR_SCRATCHPAD_PTR(int, 0x34c) = (int)pb->pos[1];
+                        *CTR_SCRATCHPAD_PTR(int, 0x350) = (int)pb->pos[2];
 
-                        CAM_FindClosestQuadblock(scratchpad, cDC, d, (s16 *)((u32)scratchpad | 0x240));
+                        CAM_FindClosestQuadblock(scratchpad, cDC, d, CTR_SCRATCHPAD_PTR(s16, 0x348));
                         goto LAB_8001c150;
                 }
         }
 
-        CAM_FollowDriver_Normal(cDC, d, &pb->pos[0], 0x1f800108, (s16 *)ptrZoomData);
+        CAM_FollowDriver_Normal(cDC, d, &pb->pos[0], (u8 *)CTR_SCRATCHPAD_PTR(void, 0x108), (s16 *)ptrZoomData);
 
 LAB_8001c150:
         cDC->cameraModePrev = cDC->cameraMode;
 
         if (cDC->ptrQuadBlock != 0)
         {
-                psVar11 = cDC->ptrQuadBlock->pvs;
-                if ((psVar11 != 0) && (piVar12 = psVar11->visLeafSrc, piVar12 != 0))
+                psVar11 = QB_PVS(cDC->ptrQuadBlock);
+                if ((psVar11 != 0) && (piVar12 = (int *)LEV_PTR64_RESOLVE(psVar11->visLeafSrc), piVar12 != 0))
                 {
                         cDC->visLeafSrc = piVar12;
-                        gGT->unk1cac[1] = ((int)cDC->ptrQuadBlock - (int)gGT->level1->ptr_mesh_info->ptrQuadBlockArray) * -0x1642c859 >> 2;
+                        gGT->unk1cac[1] = ((int)((uintptr_t)cDC->ptrQuadBlock - (uintptr_t)gGT->level1->ptr_mesh_info->ptrQuadBlockArray)) * -0x1642c859 >> 2;
                 }
                 if (cDC->ptrQuadBlock != 0)
                 {
-                        psVar11 = cDC->ptrQuadBlock->pvs;
-                        if ((psVar11 != 0) && (piVar12 = psVar11->visFaceSrc, piVar12 != 0))
+                        psVar11 = QB_PVS(cDC->ptrQuadBlock);
+                        if ((psVar11 != 0) && (piVar12 = (int *)LEV_PTR64_RESOLVE(psVar11->visFaceSrc), piVar12 != 0))
                         {
                                 cDC->visFaceSrc = piVar12;
                         }
                         if (cDC->ptrQuadBlock != 0)
                         {
-                                psVar11 = cDC->ptrQuadBlock->pvs;
-                                if ((psVar11 != 0) && (ppsVar13 = psVar11->visInstSrc, ppsVar13 != 0))
+                                psVar11 = QB_PVS(cDC->ptrQuadBlock);
+                                if ((psVar11 != 0) && (ppsVar13 = (struct Instance **)LEV_PTR64_RESOLVE(psVar11->visInstSrc), ppsVar13 != 0))
                                 {
                                         cDC->visInstSrc = ppsVar13;
                                 }
-                                if (((cDC->ptrQuadBlock != 0) && (psVar11 = cDC->ptrQuadBlock->pvs, psVar11 != 0)) && (piVar12 = psVar11->visExtraSrc, piVar12 != 0))
+                                if (((cDC->ptrQuadBlock != 0) && (psVar11 = QB_PVS(cDC->ptrQuadBlock), psVar11 != 0)) && (piVar12 = (int *)LEV_PTR64_RESOLVE(psVar11->visExtraSrc), piVar12 != 0))
                                 {
                                         if ((gGT->level1->configFlags & 4) == 0)
                                         {
@@ -2366,10 +2377,23 @@ LAB_8001c150:
                 }
         }
 
-        if (*(int *)&cDC->unk30fill[8] == 0)
+        if (cDC->ptrQuadBlock == NULL)
         {
-                cDC->visLeafSrc = 0;
-                cDC->visFaceSrc = 0;
+                if (d != NULL && d->underDriver != NULL)
+                {
+                        cDC->ptrQuadBlock = d->underDriver;
+                        psVar11 = QB_PVS(cDC->ptrQuadBlock);
+                        if (psVar11 != NULL)
+                        {
+                                cDC->visLeafSrc = (int *)LEV_PTR64_RESOLVE(psVar11->visLeafSrc);
+                                cDC->visFaceSrc = (int *)LEV_PTR64_RESOLVE(psVar11->visFaceSrc);
+                        }
+                }
+                else
+                {
+                        cDC->visLeafSrc = 0;
+                        cDC->visFaceSrc = 0;
+                }
         }
 
         if ((cDC->flags & 1) != 0)

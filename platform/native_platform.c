@@ -202,7 +202,7 @@ internal void Platform_HandleKey(int key, char down)
 #endif
 }
 
-void Platform_Init(const char *title, int width, int height)
+int Platform_Init(const char *title, int width, int height)
 {
         char windowName[128];
 
@@ -213,9 +213,43 @@ void Platform_Init(const char *title, int width, int height)
 
         if (SDL_Init(SDL_INIT_VIDEO) == 0)
         {
-                Platform_LogError("[CTR Native] Failed to initialise SDL\n");
-                Platform_LogShutdown();
-                return;
+                char msg[512];
+                const char *err = SDL_GetError();
+                int recovered = 0;
+
+#if defined(__linux__)
+                /* The automatic video driver pick can fail (e.g. Wayland session without
+                 * a usable Wayland driver, or XWayland only). Try them explicitly. */
+                if (SDL_GetHint(SDL_HINT_VIDEO_DRIVER) == NULL)
+                {
+                        static const char *const drivers[] = { "x11", "wayland" };
+                        size_t i;
+
+                        for (i = 0; i < sizeof(drivers) / sizeof(drivers[0]) && !recovered; i++)
+                        {
+                                SDL_SetHint(SDL_HINT_VIDEO_DRIVER, drivers[i]);
+                                if (SDL_Init(SDL_INIT_VIDEO) != 0)
+                                {
+                                        Platform_Log("[CTR Native] SDL video driver fallback: %s\n", drivers[i]);
+                                        recovered = 1;
+                                }
+                        }
+                        if (!recovered)
+                                SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+                }
+#endif
+                if (!recovered)
+                {
+                        snprintf(msg, sizeof(msg), "[CTR Native] Failed to initialise SDL: %s\n", err != NULL && err[0] != '\0' ? err : "(no error message)");
+                        Platform_LogError("%s", msg);
+#if defined(__linux__)
+                        Platform_LogError("[CTR Native] No usable video driver. If you built from source, install the X11/Wayland development packages "
+                                          "(e.g. libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libwayland-dev libxkbcommon-dev) "
+                                          "and rebuild from a clean build directory. Also make sure DISPLAY or WAYLAND_DISPLAY is set.\n");
+#endif
+                        Platform_LogShutdown();
+                        return 0;
+                }
         }
 
         s_platformInitialized = 1;
@@ -224,19 +258,20 @@ void Platform_Init(const char *title, int width, int height)
         {
                 Platform_LogError("[CTR Native] Failed to initialise window\n");
                 Platform_Shutdown();
-                return;
+                return 0;
         }
 
         if (!NativeRenderer_InitialisePSX())
         {
                 Platform_LogError("[CTR Native] Failed to initialise PSX renderer state\n");
                 Platform_Shutdown();
-                return;
+                return 0;
         }
 
         atexit(Platform_Shutdown);
         SDL_HideCursor();
         Platform_InputInit();
+        return 1;
 }
 
 void Platform_Shutdown(void)
@@ -303,6 +338,8 @@ int Platform_BeginScene(void)
         return 1;
 }
 
+static int s_directVramPresent = 0;
+
 void Platform_EndScene(void)
 {
         if (!s_platformBeginScene)
@@ -331,6 +368,18 @@ void Platform_EndScene(void)
                 return;
         }
 
+        if (s_directVramPresent)
+        {
+                // NOTE: the boot splash is shown straight from VRAM. Storing the
+                // scaled framebuffer back into VRAM each frame degrades the image
+                // (text smears vertically), so skip the readback for these presents.
+                s_directVramPresent = 0;
+                NativeRenderer_DiscardFramebufferReadback();
+                NativeRenderer_SwapWindow();
+                NativePerf_EndScope(NATIVE_PERF_BUCKET_PLATFORM_END_SCENE);
+                return;
+        }
+
         NativeRenderer_StoreFrameBuffer(activeDispEnv.disp.x, activeDispEnv.disp.y, activeDispEnv.disp.w, activeDispEnv.disp.h);
 
         NativeRenderer_SwapWindow();
@@ -351,6 +400,7 @@ void Platform_PresentVRAMDisplay(void)
 {
         Platform_BeginScene();
         NativeRenderer_PresentVRAMDisplay();
+        s_directVramPresent = 1;
         Platform_EndFrame();
 }
 
@@ -467,7 +517,11 @@ int NikoGetEnterKey(void)
 // native_libetc.c; native VSync emits that callback at each emulated VBlank.
 #define NATIVE_VSYNC_HZ          60
 #define NATIVE_VSYNC_CATCHUP_MAX 8
+#if defined(__APPLE__)
+#define NATIVE_VSYNC_SPIN_US     3000
+#else
 #define NATIVE_VSYNC_SPIN_US     1000
+#endif
 
 global_variable u64 s_nextVBlankCounter = 0;
 global_variable u64 s_vblankRemainder = 0;

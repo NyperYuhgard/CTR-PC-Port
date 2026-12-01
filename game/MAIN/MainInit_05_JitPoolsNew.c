@@ -35,36 +35,61 @@ void MainInit_JitPoolsNew(struct GameTracker *gGT)
          * allocate for 1 player in netplay, VehBirth_Player(1) for the
          * remote driver would write InstDrawPerPlayer[1] out of bounds.
          * Rendering loops still only iterate NUM_LOCAL_PLAYERS(gGT) times. */
+        #if defined(CTR_NATIVE) && defined(__LP64__)
+        /* Hub swaps spawn many warp-pad/number instances; the retail 32-slot pool
+         * can run dry and make INSTANCE_Birth3D return NULL. Keep a safe floor. */
+        int numInstances = renderBucketSize >> 5;
+        if (numInstances < 256)
+                numInstances = 256;
+        JitPool_Init(&gGT->JitPools.instance, numInstances, sizeof(struct Instance) + (sizeof(struct InstDrawPerPlayer) * gGT->numPlyrCurrGame),
+                     rdata.s_InstancePool);
+#else
         JitPool_Init(&gGT->JitPools.instance, renderBucketSize >> 5, sizeof(struct Instance) + (sizeof(struct InstDrawPerPlayer) * gGT->numPlyrCurrGame),
                      rdata.s_InstancePool);
-        JitPool_Init(&gGT->JitPools.smallStack, (poolScale * 0x19) >> 10, 0x48, rdata.s_SmallStackPool);
-        JitPool_Init(&gGT->JitPools.mediumStack, poolScale >> 7, 0x88, rdata.s_MediumStackPool);
+#endif
+#ifdef CTR_NATIVE
+        int smallItemSize = 0x80 + (int)sizeof(struct Item);
+        int mediumItemSize = 0x100 + (int)sizeof(struct Item);
+        JitPool_Init(&gGT->JitPools.smallStack, (poolScale * 0x19) >> 10, smallItemSize, rdata.s_SmallStackPool);
+        JitPool_Init(&gGT->JitPools.mediumStack, poolScale >> 7, mediumItemSize, rdata.s_MediumStackPool);
+#else
+        JitPool_Init(&gGT->JitPools.smallStack, (poolScale * 0x19) >> 10, 0x48 + (sizeof(struct Item) - 8), rdata.s_SmallStackPool);
+        JitPool_Init(&gGT->JitPools.mediumStack, poolScale >> 7, 0x88 + (sizeof(struct Item) - 8), rdata.s_MediumStackPool);
+#endif
 
         int numDriver = poolScale >> 9;
         if ((gameMode & MAIN_MENU) != 0)
                 numDriver = 4;
-        JitPool_Init(&gGT->JitPools.largeStack, numDriver, 0x680, rdata.s_LargeStackPool);
+#ifdef CTR_NATIVE
+        int driverItemSize = (int)(sizeof(struct Driver) + sizeof(struct Item) + 0x20);
+        JitPool_Init(&gGT->JitPools.largeStack, numDriver, driverItemSize, rdata.s_LargeStackPool);
+#else
+        JitPool_Init(&gGT->JitPools.largeStack, numDriver, 0x680 + (sizeof(struct Item) - 8), rdata.s_LargeStackPool);
+#endif
 
         int numParticle = poolScale >> 5;
         JitPool_Init(&gGT->JitPools.particle, numParticle, sizeof(struct Particle), rdata.s_ParticlePool);
-        JitPool_Init(&gGT->JitPools.oscillator, numParticle, 0x18, rdata.s_OscillatorPool);
+        JitPool_Init(&gGT->JitPools.oscillator, numParticle, (int)(sizeof(struct ParticleOscillator) > 0x18 ? sizeof(struct ParticleOscillator) : 0x18), rdata.s_OscillatorPool);
         JitPool_Init(&gGT->JitPools.rain, poolScale >> 9, sizeof(struct RainLocal), rdata.s_RainPool);
 
 #ifndef CTR_NATIVE
         gGT->ptrRenderBucketInstance = MEMPACK_AllocMem(renderBucketSize);
 #else
-        // NOTE(aalhendi): Native reuses static RDATA scratch for existing PC memory headroom.
-        gGT->ptrRenderBucketInstance = (void *)((uintptr_t)&rdata.s_STATIC_GNORMALZ[0] + 148);
+        // NOTE(aalhendi): Dedicated static pool for native 64-bit entries to avoid corrupting rdata.
+        static struct RenderBucketEntry s_nativeRenderBucketPool[2048];
+        memset(s_nativeRenderBucketPool, 0, sizeof(s_nativeRenderBucketPool));
+        gGT->ptrRenderBucketInstance = s_nativeRenderBucketPool;
 #endif
 
         for (int i = 0; i < 3; i++)
         {
                 struct JitPool *pool = (struct JitPool *)((char *)&gGT->JitPools.smallStack + (sizeof(struct JitPool) * i));
-                int *pointer = (int *)pool->free.first;
-                while (pointer != (int *)0x0)
+                struct Item *item = pool->free.first;
+                while (item != NULL)
                 {
-                        *(int **)(pointer + 2) = pointer + 2;
-                        pointer = (int *)*pointer;
+                        void **objPtr = (void **)((char *)item + sizeof(struct Item));
+                        *objPtr = objPtr;
+                        item = item->next;
                 }
         }
 

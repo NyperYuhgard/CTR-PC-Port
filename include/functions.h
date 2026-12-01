@@ -282,13 +282,13 @@ void INSTANCE_Birth(struct Instance *inst, struct Model *model, const char *name
 struct Instance *INSTANCE_Birth2D(struct Model *model, const char *name, struct Thread *th);
 struct Instance *INSTANCE_Birth3D(struct Model *model, const char *name, struct Thread *th);
 struct Instance *INSTANCE_BirthWithThread(int modelID, const char *name, int poolType, int bucket, void *funcThTick, int objSize, struct Thread *parent);
-struct Instance *INSTANCE_BirthWithThread_Stack(int *spArr);
+struct Instance *INSTANCE_BirthWithThread_Stack(uintptr_t *spArr);
 void INSTANCE_Death(struct Instance *inst);
 u16 INSTANCE_GetNumAnimFrames(struct Instance *pInstance, int animIndex);
 void INSTANCE_LevInitAll(struct InstDef *levInstDef, int numInst);
 
 // JitPool
-int JitPool_Add(struct JitPool *AP);
+void *JitPool_Add(struct JitPool *AP);
 void JitPool_Clear(struct JitPool *AP);
 void JitPool_Init(struct JitPool *AP, int maxItems, int itemSize, char *name);
 void JitPool_Remove(struct JitPool *AP, struct Item *item);
@@ -296,6 +296,8 @@ void JitPool_Remove(struct JitPool *AP, struct Item *item);
 // LevInstDef
 void LevInstDef_UnPack(struct mesh_info *ptr_mesh_info);
 void LevInstDef_RePack(struct mesh_info *ptr_mesh_info, int boolAdvHub);
+struct InstDef *BSP_HitboxInstDef(const struct BSP *bsp);
+#define BSP_HITBOX_INSTDEF(bsp) BSP_HitboxInstDef(bsp)
 
 struct Instance *LinkedCollide_Hitbox_Desc(struct HitboxDesc *objBoxDesc);
 struct Instance *LinkedCollide_Hitbox(struct Instance *objInst, struct Thread *_objTh, struct Thread *thBucket, struct BoundingBox bbox);
@@ -353,7 +355,7 @@ void MainLoadVLC_Callback(struct LoadQueueSlot *param_1);
 void LOAD_InitCD(void);
 int LOAD_InitCDvol(void);
 void LOAD_RunPtrMap(char *origin, int *patchArr, int numPtrs); // 1st param might be `struct Level*`, 2nd param might be `char*`
-void LOAD_LangFile(int bigfilePtr, int lang);
+void LOAD_LangFile(struct BigHeader *bigfilePtr, int lang);
 
 void LOAD_NextQueuedFile(void);
 
@@ -613,7 +615,7 @@ int UI_ConvertX_2(int oldPosX, int newPosX);
 int UI_ConvertY_2(int oldPosY, int newPosY);
 
 void UI_INSTANCE_InitAll(void);
-struct Instance *UI_INSTANCE_BirthWithThread(int param_1, int param_2, int param_3, int param_4, int param_5, int param_6);
+struct Instance *UI_INSTANCE_BirthWithThread(int param_1, void *param_2, int param_3, int param_4, struct PushBuffer *param_5, const char *param_6);
 
 void UI_DrawBattleScores(int posX, int posY, struct Driver *d);
 void UI_Weapon_DrawSelf(s16 posX, s16 posY, s16 scale, struct Driver *d);
@@ -1152,7 +1154,7 @@ int VehCalc_SteerAccel(int param_1, int param_2, int param_3, int param_4, int p
 void VehFrameProc_Driving(struct Thread *t, struct Driver *d);
 void VehFrameProc_Spinning(struct Thread *t, struct Driver *d);
 void VehFrameProc_LastSpin(struct Thread *t, struct Driver *d);
-void VehGroundSkids_Subset1(u32 *currXY, u32 *prevXY, int depth, u8 *scratch);
+void VehGroundSkids_Subset1(u32 *currXY, u32 *prevXY, int depth, u8 *scratch, struct PushBuffer *pb);
 void VehGroundSkids_Subset2(SVECTOR *scratch, SVECTOR *v1, SVECTOR *v2, SVECTOR *v3);
 void GAMEPAD_ShockForce1(struct Driver *d, int frame, int val);
 u32 *RaceFlag_GetOT(void);
@@ -1163,10 +1165,10 @@ void GAMEPAD_ShockFreq(struct Driver *d, int frame, int val);
 int RaceFlag_IsTransitioning(void);
 void LOAD_Robots1P(int characterID);
 void CTR_Box_DrawWirePrims(Point p1, Point p2, Color color, void *ot);
-void UI_Map_DrawRawIcon( // 1st param is probably a ptr type of some sort (maybe s16*)?, could maybe do `void*` for now
-    int ptrMap, int *param_2, int iconID, int colorID, int unused, s16 scale);
+void UI_Map_DrawRawIcon(
+    void *ptrMap, int *param_2, int iconID, int colorID, int unused, s16 scale);
 int RaceFlag_GetCanDraw(void);
-void UI_Map_DrawDrivers(int ptrMap, struct Thread *bucket, s16 *param_3);
+void UI_Map_DrawDrivers(void *ptrMap, struct Thread *bucket, s16 *param_3);
 int VehTalkMask_boolNoXA(void);
 void VehTalkMask_End(void);
 struct Instance *VehTalkMask_Init(void);
@@ -1175,8 +1177,8 @@ struct RectMenu *MainFreeze_GetMenuPtr(void);
 void LOAD_TalkingMask(int packID, int maskID);
 int LOAD_GetAdvPackIndex(void);
 void CAM_ProcessTransition(s16 *currPos, s16 *currRot, s16 *startPos, s16 *startRot, s16 *endPos, s16 *endRot, int frame);
-void CAM_LookAtPosition(int scratchpad, int *positions, s16 *desiredPos, s16 *desiredRot);
-void CAM_FollowDriver_Spin360(struct CameraDC *cDC, int param_2, struct Driver *d, s16 *desiredPos, s16 *desiredRot);
+void CAM_LookAtPosition(void *scratchpad, int *positions, s16 *desiredPos, s16 *desiredRot);
+void CAM_FollowDriver_Spin360(struct CameraDC *cDC, void *param_2, struct Driver *d, s16 *desiredPos, s16 *desiredRot);
 int MainDB_GetClipSize(u32 levelID, int numPlyrCurrGame);
 void MainFreeze_ConfigDrawArrows(s16 offsetX, s16 offsetY, char *str);
 void CAM_StartOfRace(struct CameraDC *cDC);
@@ -1204,12 +1206,12 @@ int LOAD_IsOpen_MainMenu(void);
 int Particle_BitwiseClampByte(int *value);
 void PROC_DestroyBloodline(struct Thread *t);
 void RECTMENU_DrawFullRect(struct RectMenu *menu, RECT *inner);
-void UI_Map_DrawAdvPlayer(int ptrMap, int *matrix, int unused1, int unused2, s16 param_5, s16 param_6);
+void UI_Map_DrawAdvPlayer(void *ptrMap, int *matrix, int unused1, int unused2, s16 param_5, s16 param_6);
 void DecalHUD_DrawWeapon(struct Icon *icon, s16 posX, s16 posY, struct PrimMem *primMem, u_long *ot, char transparency, s16 scale, char rot);
 void DebugFont_DrawNumbers(int index, int screenPosX, int screenPosY);
 void UI_RenderFrame_CrystChall(void);
-void UI_Map_DrawGhosts(int ptrMap, struct Thread *bucket);
-void UI_Map_DrawTracking(int ptrMap, struct Thread *bucket);
+void UI_Map_DrawGhosts(void *ptrMap, struct Thread *bucket);
+void UI_Map_DrawTracking(void *ptrMap, struct Thread *bucket);
 void LOAD_Callback_Podiums(struct LoadQueueSlot *lqs);
 void LOAD_Callback_LEV(struct LoadQueueSlot *lqs);
 void LOAD_Callback_PatchMem(struct LoadQueueSlot *lqs);

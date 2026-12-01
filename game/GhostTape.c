@@ -64,7 +64,7 @@ void GhostTape_End(void)
 	gh->ySpeed = d->ySpeed;
 	gh->speedApprox = d->speedApprox;
 	gh->timeElapsedInRace = d->timeElapsedInRace;
-	gh->size = (u32)sdata->GhostRecording.ptrCurrOffset - (u32)sdata->GhostRecording.ptrStartOffset;
+	gh->size = (u32)((char *)sdata->GhostRecording.ptrCurrOffset - (char *)sdata->GhostRecording.ptrStartOffset);
 }
 
 
@@ -114,7 +114,7 @@ void GhostTape_WriteMoves(s16 raceFinished)
 	if (sdata->GhostRecording.boostCooldown1E != 0)
 	{
 #ifdef CTR_NATIVE
-{ static int s_60fpsBoostCooldown = 0; if (!IS_NATIVE_60FPS || (s_60fpsBoostCooldown ^= 1)) sdata->GhostRecording.boostCooldown1E--; }
+{ if FRAME_GATE_TICK() sdata->GhostRecording.boostCooldown1E--; }
 #else
 sdata->GhostRecording.boostCooldown1E--;
 #endif
@@ -269,7 +269,7 @@ sdata->GhostRecording.boostCooldown1E--;
 		    // if offset of ghost-recording buffer exceeds
 		    // the maximum size of a ghost that can be recorded
 		    // (if you're one frame away from max capacity)
-		    ((u32)sdata->GhostRecording.ptrEndOffset < (u32)pbVar1 + 0x40) &&
+		    ((uintptr_t)sdata->GhostRecording.ptrEndOffset < (uintptr_t)pbVar1 + 0x40) &&
 
 		    // bool canSaveGhost
 		    (sdata->boolCanSaveGhost = 0,

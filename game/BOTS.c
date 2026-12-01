@@ -31,8 +31,11 @@ void BOTS_SetGlobalNavData(u16 index)
 // NOTE(aalhendi): ASM-verified NTSC-U 926 0x80012440-0x80012560
 void BOTS_InitNavPath(struct GameTracker *gGT, s16 index)
 {
+	if ((u16)index >= 3)
+		return;
+
 	struct NavHeader *nh = 0;
-	struct NavHeader **LevNavTable = sdata->gGT->level1->LevNavTable;
+	struct NavHeader **LevNavTable = (sdata->gGT && sdata->gGT->level1) ? sdata->gGT->level1->LevNavTable : NULL;
 
 	if (LevNavTable != 0)
 	{
@@ -460,10 +463,10 @@ void BOTS_LevInstColl(struct Thread *param_1)
 	s16 currPos[6];
 	s16 prevPos[3];
 	struct Driver *d = (struct Driver *)param_1->object;
-	struct ScratchpadStruct *sps = (struct ScratchpadStruct *)0x1f800108;
+	struct ScratchpadStruct *sps = CTR_SCRATCHPAD_PTR(struct ScratchpadStruct, 0x108);
 
 	// scratchpad stuff
-	sps->ptr_mesh_info = sdata->gGT->level1->ptr_mesh_info;
+	SPS_SET_MESHINFO(sps, sdata->gGT->level1->ptr_mesh_info);
 	sps->Union.QuadBlockColl.searchFlags = 1;
 	sps->Input1.modelID = DYNAMIC_ROBOT_CAR;
 	sps->Union.QuadBlockColl.qbFlagsWanted = 0;
@@ -484,10 +487,11 @@ void BOTS_LevInstColl(struct Thread *param_1)
 	{
 		sps->Union.QuadBlockColl.searchFlags &= 0xfff7;
 
-		if ((sps->bspHitbox->flag & 0x80) != 0)
+		struct BSP *bspHit = SPS_GET_BSPHITBOX(sps);
+		if (bspHit != NULL && (bspHit->flag & 0x80) != 0)
 		{
-			struct InstDef *instDef = sps->bspHitbox->data.hitbox.instDef;
-			struct Instance *inst = instDef->ptrInstance;
+			struct InstDef *instDef = BSP_HITBOX_INSTDEF(bspHit);
+			struct Instance *inst = (instDef != NULL) ? instDef->ptrInstance : NULL;
 			if (inst != NULL)
 			{
 				struct MetaDataMODEL *mdm = COLL_LevModelMeta(instDef->modelID);
@@ -793,7 +797,7 @@ void BOTS_ThTick_Drive(struct Thread *botThread)
 	}
 	else
 	{
-		BOTS_ChangeState(botDriver, botDriver->ChangeState_param2, (struct Driver *)botDriver->ChangeState_param3, botDriver->ChangeState_param4);
+		BOTS_ChangeState(botDriver, botDriver->ChangeState_param2, botDriver->ChangeState_param3, botDriver->ChangeState_param4);
 	}
 
 	int elapsedMilliseconds = gGT->elapsedTimeMS; // local_34
@@ -1379,7 +1383,7 @@ give_this_label_a_better_name2:
 				if (botDriver->botData.botAccel != 0)
 				{
 #ifdef CTR_NATIVE
-{ static int s_60fpsBotAccel = 0; if (!IS_NATIVE_60FPS || (s_60fpsBotAccel ^= 1)) botDriver->botData.botAccel--; }
+{ if FRAME_GATE_TICK() botDriver->botData.botAccel--; }
 #else
 botDriver->botData.botAccel--;
 #endif
@@ -1479,7 +1483,7 @@ botDriver->botData.botAccel--;
 		if (botDriver->botData.ai_progress_cooldown != 0)
 		{
 #ifdef CTR_NATIVE
-{ static int s_60fpsAiProgress = 0; if (!IS_NATIVE_60FPS || (s_60fpsAiProgress ^= 1)) botDriver->botData.ai_progress_cooldown--; }
+{ if FRAME_GATE_TICK() botDriver->botData.ai_progress_cooldown--; }
 #else
 botDriver->botData.ai_progress_cooldown--;
 #endif
@@ -1886,7 +1890,7 @@ botDriver->botData.ai_progress_cooldown--;
 		    second param: 92 is padding, 90 is x, 8e is y, 8c is z
 		*/
 
-		sps->ptr_mesh_info = gGT->level1->ptr_mesh_info;
+		SPS_SET_MESHINFO(sps, gGT->level1->ptr_mesh_info);
 		sps->Union.QuadBlockColl.qbFlagsWanted = 0x1000;
 		sps->Union.QuadBlockColl.qbFlagsIgnored = 0x10;
 		sps->Union.QuadBlockColl.searchFlags = 2;
@@ -1897,7 +1901,8 @@ botDriver->botData.ai_progress_cooldown--;
 		{
 			botDriver->quadBlockHeight = sps->Union.QuadBlockColl.hitPos[1] << 8;
 
-			botDriver->botData.ai_quadblock_checkpointIndex = sps->Set2.ptrQuadblock->checkpointIndex;
+			struct QuadBlock *hitQuad = SPS_GET_SET2_QUAD(sps);
+			botDriver->botData.ai_quadblock_checkpointIndex = hitQuad ? hitQuad->checkpointIndex : 0;
 
 			VehPhysForce_RotAxisAngle(&botInstance->matrix, &sps->Set2.normalVec[0], botDriver->botData.ai_rot4[1]);
 
@@ -1909,7 +1914,7 @@ botDriver->botData.ai_progress_cooldown--;
 			botInstance->bitCompressed_NormalVector_AndDriverIndex = ((sps->Set2.normalVec[0] >> 6) & 0xff) | ((sps->Set2.normalVec[1] & 0x3fc0) << 2) |
 			                                                         (((sps->Set2.normalVec[2] >> 6) & 0xff) << 0x10) | ((botDriver->driverID + 1) * 0x1000000);
 
-			if ((sps->Set2.ptrQuadblock->quadFlags & 0x200) != 0)
+			if (hitQuad != NULL && (hitQuad->quadFlags & 0x200) != 0)
 			{
 				BOTS_Killplane(botThread);
 			}
@@ -2665,7 +2670,7 @@ LAB_8001686c:
 		posBot[0] = posTop[0];
 		posBot[2] = posTop[2];
 
-		sps->ptr_mesh_info = gGT->level1->ptr_mesh_info;
+		SPS_SET_MESHINFO(sps, gGT->level1->ptr_mesh_info);
 		sps->Union.QuadBlockColl.qbFlagsWanted = 0x1000;
 		sps->Union.QuadBlockColl.qbFlagsIgnored = 0;
 		sps->Union.QuadBlockColl.searchFlags = 2;
@@ -2674,7 +2679,7 @@ LAB_8001686c:
 
 		if (sps->boolDidTouchQuadblock != 0)
 		{
-			botDriver->underDriver = sps->Set2.ptrQuadblock;
+			botDriver->underDriver = SPS_GET_SET2_QUAD(sps);
 		}
 	}
 }
@@ -2925,15 +2930,7 @@ void BOTS_GotoStartingLine(struct Driver *d)
 	u8 spawnPos = sdata->kartSpawnOrderArray[d->driverID];
 
 	// all within unk5bc
-	*(int *)((u32)d + 0x5ec) = 0;
-	*(int *)((u32)d + 0x5e8) = 0;
-	*(int *)((u32)d + 0x5e4) = 0;
-	*(int *)((u32)d + 0x5e0) = 0;
-	*(int *)((u32)d + 0x5dc) = 0;
-	*(int *)((u32)d + 0x5d8) = 0;
-	*(int *)((u32)d + 0x5d4) = 0;
-	*(int *)((u32)d + 0x5d0) = 0;
-	*(int *)((u32)d + 0x5cc) = 0;
+	memset(&d->botData.unk5bc.raw[0x10], 0, 9 * sizeof(int));
 
 	d->botData.ai_posBackup[0] = d->posCurr.x;
 	d->botData.ai_posBackup[1] = d->posCurr.y;
@@ -3014,7 +3011,7 @@ struct Driver *BOTS_Driver_Init(int driverID)
 	// path data found
 	t = PROC_BirthWithObject(
 	    // creation flags
-	    SIZE_RELATIVE_POOL_BUCKET(0x670, NONE, LARGE, ROBOT),
+	    SIZE_RELATIVE_POOL_BUCKET(sizeof(struct Driver), NONE, LARGE, ROBOT),
 
 	    BOTS_ThTick_Drive, // behavior
 	    0,                 //"robotcar",	// debug name
@@ -3022,7 +3019,7 @@ struct Driver *BOTS_Driver_Init(int driverID)
 	);
 
 	d = t->object;
-	memset(d, 0x0, 0x670);
+	memset(d, 0x0, sizeof(struct Driver));
 	VehBirth_NonGhost(t, driverID);
 	sdata->gGT->drivers[driverID] = d;
 	t->modelIndex = DYNAMIC_ROBOT_CAR;

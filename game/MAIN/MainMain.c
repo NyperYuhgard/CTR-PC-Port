@@ -329,7 +329,7 @@ u32 main(void)
                                 static int s_interpFrameToggle = 0;
                                 advanceFrame = (s_interpFrameToggle ^= 1);
                         }
-                        if (!IS_NATIVE_60FPS || (s_60fpsFcToggle ^= 1))
+                        if FRAME_GATE_TICK()
                         {
                                 if (advanceFrame)
                                         sdata->frameCounter++;
@@ -676,7 +676,7 @@ u32 main(void)
                                 // pressing (or holding) any button sets it to zero
 
 #ifdef CTR_NATIVE
-{ static int s_60fpsDemoCountdown = 0; if (!IS_NATIVE_60FPS || (s_60fpsDemoCountdown ^= 1)) gGT->demoCountdownTimer--; }
+{ if FRAME_GATE_TICK() gGT->demoCountdownTimer--; }
 #else
 gGT->demoCountdownTimer--;
 #endif
@@ -733,6 +733,12 @@ gGT->demoCountdownTimer--;
 #if defined(CTR_NATIVE) && defined(CTR_INTERNAL)
                                         NativePerf_BeginScope(NATIVE_PERF_BUCKET_GAME_LOGIC);
 #endif
+                                        g_nativeLogicTick++;
+                                        // Everything the unlock cheats grant is always available, no matter which save/profile is loaded:
+                                        // characters (Tropy, Penta, Roo, Papu, Joe, Pinstripe, Fake Crash, Oxide), bonus tracks,
+                                        // Oxide Cup and the scrapbook.
+                                        sdata->gameProgress.unlocks[0] |= UNLOCK_CHARACTERS | 0x1 | 0x1e;
+                                        sdata->gameProgress.unlocks[1] |= (1 << 5) | 0x10;
                                         MainFrame_GameLogic(gGT, gGS);
 #if defined(CTR_NATIVE) && defined(CTR_INTERNAL)
                                         NativePerf_EndScope(NATIVE_PERF_BUCKET_GAME_LOGIC);
@@ -1016,7 +1022,7 @@ void StateZero()
 
         // English=1
         // PAL SCES02105 calls it multiple times
-        LOAD_LangFile((int)sdata->ptrBigfile1, 1);
+        LOAD_LangFile(sdata->ptrBigfile1, 1);
 #ifdef CTR_NATIVE
         NativeMods_OnLanguageLoaded(sdata->lngStrings, sdata->numLngStrings);
 
@@ -1076,6 +1082,7 @@ void StateZero()
                 // NOTE(aalhendi): Retail hardware interrupts keep XA/audio moving while
                 // this loop spins. Native owns VBlank in VSync(), so pump it here.
                 VSync(0);
+                Platform_PresentVRAMDisplay();
 #endif
                 CDSYS_XAPauseAtEnd();
         }

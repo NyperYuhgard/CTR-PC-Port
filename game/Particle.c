@@ -336,7 +336,7 @@ void Particle_UpdateList(struct Particle **listHead, struct Particle *p)
 		struct ParticleOscillator *osc;
 
 #ifdef CTR_NATIVE
-{ static int s_60fpsParticleLife = 0; if (!IS_NATIVE_60FPS || (s_60fpsParticleLife ^= 1)) p->framesLeftInLife = (s16)(p->framesLeftInLife - 1); }
+{ if FRAME_GATE_TICK() p->framesLeftInLife = (s16)(p->framesLeftInLife - 1); }
 #else
 p->framesLeftInLife = (s16)(p->framesLeftInLife - 1);
 #endif
@@ -379,11 +379,15 @@ p->framesLeftInLife = (s16)(p->framesLeftInLife - 1);
 			axisFlags = (axisFlags & 0xfffeffffu) >> 1;
 		}
 
+#if !defined(__LP64__)
+		/* On LP64 retail code addresses are unusable, Particle_Init always leaves
+		   funcPtr NULL; a non-NULL value means the particle was corrupted. */
 		if (p->funcPtr != NULL)
 		{
 			void (*funcPtr)(struct Particle *) = (void (*)(struct Particle *))p->funcPtr;
 			funcPtr(p);
 		}
+#endif
 
 		activeFlags = p->flagsAxis;
 
@@ -413,6 +417,29 @@ p->framesLeftInLife = (s16)(p->framesLeftInLife - 1);
 	}
 }
 
+
+#if defined(CTR_NATIVE) && defined(__LP64__)
+/* Drop every live particle (used on adventure hub swap: they reference the old hub's icons). */
+void Particle_NativeClearAll(void)
+{
+	struct GameTracker *gGT = sdata->gGT;
+	struct Particle **lists[2] = {(struct Particle **)&gGT->particleList_ordinary, (struct Particle **)&gGT->particleList_heatWarp};
+
+	for (int i = 0; i < 2; i++)
+	{
+		struct Particle *p = *lists[i];
+		while (p != NULL)
+		{
+			struct Particle *next = p->next;
+			Particle_OnDestroy(p);
+			LIST_AddFront(&gGT->JitPools.particle.free, (struct Item *)p);
+			gGT->numParticles--;
+			p = next;
+		}
+		*lists[i] = NULL;
+	}
+}
+#endif
 
 // NOTE(aalhendi): ASM-verified NTSC-U 926 0x8003f434-0x8003f48c.
 void Particle_UpdateAllParticles(void)
@@ -592,7 +619,13 @@ static void Particle_RenderList_LinkAndAdvance(u32 **primCursor, u32 **payloadCu
 		if ((u16)idpp->depthOffset[1] < otIndex)
 			otIndex = (u16)idpp->depthOffset[1];
 
+#if defined(__LP64__)
+		uintptr_t base_hi = (uintptr_t)defaultOT & ~0xFFFFFFFFULL;
+		if (base_hi == 0) base_hi = 0x100000000ULL;
+		otBase = (u_long *)(base_hi | (u32)idpp->unkE4);
+#else
 		otBase = (u_long *)(uintptr_t)idpp->unkE4;
+#endif
 	}
 	else
 	{
@@ -929,7 +962,7 @@ void Particle_RenderList(struct PushBuffer *pb, void *particleList)
 	struct Particle *particle = particleList;
 	u32 *scratch = CTR_SCRATCHPAD_PTR(u32, 0x00);
 	u16 *scratchR33Low = CTR_SCRATCHPAD_PTR(u16, 0x10);
-	u_long **scratchOT = CTR_SCRATCHPAD_PTR(u_long *, 0x20);
+	u_long *defaultOT = pb->ptrOT;
 	s32 *scratchCameraOffset = CTR_SCRATCHPAD_PTR(s32, 0x24);
 	s32 *scratchDepth = CTR_SCRATCHPAD_PTR(s32, 0x30);
 	u32 *prim = (u32 *)primMem->curr;
@@ -950,7 +983,7 @@ void Particle_RenderList(struct PushBuffer *pb, void *particleList)
 	CTC2(scratch[3], 11);
 	CTC2(scratch[4], 12);
 
-	*scratchOT = pb->ptrOT;
+	*CTR_SCRATCHPAD_PTR(u32, 0x20) = (u32)(uintptr_t)pb->ptrOT;
 	cameraID = (char)pb->cameraID;
 	scratchCameraOffset[0] = (s32)Particle_RenderList_ReadWord(pb, 0x7c) << 2;
 	scratchCameraOffset[1] = (s32)Particle_RenderList_ReadWord(pb, 0x80) << 2;
@@ -1070,7 +1103,7 @@ void Particle_RenderList(struct PushBuffer *pb, void *particleList)
 			if ((flagsSetColor & 0x1000) != 0)
 			{
 				Particle_RenderList_WriteSpecialPrimitive(prim, particle, flagsAxis, flagsSetColor, color, scratch, scratchDepth);
-				Particle_RenderList_LinkAndAdvance(&primCursor, &payloadCursor, particle, idpp, flagsSetColor, *scratchDepth, *scratchOT);
+				Particle_RenderList_LinkAndAdvance(&primCursor, &payloadCursor, particle, idpp, flagsSetColor, *scratchDepth, defaultOT);
 				prim = primCursor;
 				goto next_particle;
 			}
@@ -1078,7 +1111,7 @@ void Particle_RenderList(struct PushBuffer *pb, void *particleList)
 			struct ParticleRenderListMatrix matrix = Particle_RenderList_BuildNormalMatrix(particle, flagsAxis);
 
 			Particle_RenderList_WriteNormalPrimitive(prim, icon, flagsAxis, flagsSetColor, color, &matrix, scratchDepth);
-			Particle_RenderList_LinkAndAdvance(&primCursor, &payloadCursor, particle, idpp, flagsSetColor, *scratchDepth, *scratchOT);
+			Particle_RenderList_LinkAndAdvance(&primCursor, &payloadCursor, particle, idpp, flagsSetColor, *scratchDepth, defaultOT);
 			prim = primCursor;
 
 		next_particle:
@@ -1272,7 +1305,11 @@ struct Particle *Particle_Init(u32 param_1, struct IconGroup *ig, struct Particl
 			{
 				if ((flags & 0xc0) == 0)
 				{
-					p->funcPtr = emSet->InitTypes.FuncInit.particle_funcPtr;
+					#if defined(__LP64__)
+					p->funcPtr = NULL; /* retail slot is a 32-bit code address; unusable on LP64 */
+#else
+					p->funcPtr = (void *)(uintptr_t)emSet->InitTypes.FuncInit.particle_funcPtr;
+#endif
 					p->flagsSetColor = emSet->InitTypes.FuncInit.particle_colorFlags;
 					p->framesLeftInLife = emSet->InitTypes.FuncInit.particle_lifespan;
 					flagsAxis |= 0x1000;

@@ -272,7 +272,15 @@ afterCameraAndSkipChecks:
 		}
 		if (cs->frameOverrideRoot != 0)
 		{
+#if defined(__LP64__)
+			uintptr_t base_hi = (uintptr_t)cs & 0xFFFFFFFF00000000ULL;
+			uintptr_t rootAddr = *(uintptr_t *)cs->frameOverrideRoot;
+			if ((rootAddr & 0xFFFFFFFF00000000ULL) == 0)
+				rootAddr |= base_hi;
+			frameData = (s16 *)(rootAddr + iVar12 * 0x20);
+#else
 			frameData = (s16 *)((uintptr_t)(*cs->frameOverrideRoot) + iVar12 * 0x20);
+#endif
 			*(int *)((u8 *)&instance->matrix + 0x00) = *(int *)(frameData + 4);
 			*(int *)((u8 *)&instance->matrix + 0x04) = *(int *)(frameData + 6);
 			*(int *)((u8 *)&instance->matrix + 0x08) = *(int *)(frameData + 8);
@@ -374,7 +382,7 @@ processOpcode:
 
 	case 1:
 		opcodeChanged = 1;
-		CS_ScriptCmd_OpcodeAt(cs, opcodeMeta->arg1.ptr);
+		CS_ScriptCmd_OpcodeAt(cs, (char *)(uintptr_t)opcodeMeta->arg1.u);
 		goto finishOpcodeStep;
 
 	case 2:
@@ -415,7 +423,7 @@ processOpcode:
 		if (opcodeMeta->arg0.i < (int)(iVar10 >> 2 & 0xff))
 			CS_ScriptCmd_OpcodeNext(cs);
 		else
-			CS_ScriptCmd_OpcodeAt(cs, opcodeMeta->arg1.ptr);
+			CS_ScriptCmd_OpcodeAt(cs, (char *)(uintptr_t)opcodeMeta->arg1.u);
 		opcodeChanged = 1;
 		goto finishOpcodeStep;
 
@@ -723,7 +731,7 @@ processOpcode:
 		{
 			if ((opcodeMeta->arg0.i != (int)gGarage.unusedArr_garageChars[sdata->advCharSelectIndex_curr]) || (gGarage.boolSelected == 0))
 			{
-				opcodeAt = opcodeMeta->arg1.ptr;
+				opcodeAt = (char *)(uintptr_t)opcodeMeta->arg1.u;
 			branchToGarageOpcode:
 				opcodeChanged = 1;
 				CS_ScriptCmd_OpcodeAt(cs, opcodeAt);
@@ -733,7 +741,7 @@ processOpcode:
 		{
 			if ((opcodeMeta->arg0.i == (int)gGarage.unusedArr_garageChars[sdata->advCharSelectIndex_curr]) && (gGarage.boolSelected == 1))
 			{
-				opcodeAt = opcodeMeta->arg1.ptr;
+				opcodeAt = (char *)(uintptr_t)opcodeMeta->arg1.u;
 				goto branchToGarageOpcode;
 			}
 		}

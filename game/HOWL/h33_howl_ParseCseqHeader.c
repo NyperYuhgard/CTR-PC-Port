@@ -3,7 +3,7 @@
 // NOTE(aalhendi): ASM-verified NTSC-U 926 0x80029ab4-0x80029b2c
 void howl_ParseCseqHeader(struct CseqHeader *ch)
 {
-	u32 addr = (u32)ch;
+	uintptr_t addr = (uintptr_t)ch;
 
 	sdata->ptrCseqHeader = (struct CseqHeader *)addr;
 	addr += sizeof(struct CseqHeader);
@@ -17,7 +17,8 @@ void howl_ParseCseqHeader(struct CseqHeader *ch)
 	sdata->ptrCseqSongStartOffset = (s16 *)addr;
 	addr += sizeof(s16) * ch->numSongs;
 
-	addr = (addr + 3) & ~3;
+	// Align relative to the file start (retail RAM address was 4-aligned), not to the host address.
+	addr = (uintptr_t)ch + ((addr - (uintptr_t)ch + 3) & ~(uintptr_t)3);
 
 	sdata->ptrCseqSongData = (char *)addr;
 }

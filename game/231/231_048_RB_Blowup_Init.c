@@ -9,15 +9,15 @@ void RB_Blowup_Init(struct Instance *weaponInst)
 	struct ModelHeader *headers;
 	struct GameTracker *gGT = sdata->gGT;
 	u32 color;
-	int *blowup;
+	struct Instance **blowup;
 
 	// initialize thread for blowup
-	explosionInst = INSTANCE_BirthWithThread(0x26, 0, SMALL, BLOWUP, RB_Blowup_ThTick, 0xc, 0);
+	explosionInst = INSTANCE_BirthWithThread(0x26, 0, SMALL, BLOWUP, RB_Blowup_ThTick, 2 * sizeof(struct Instance *), 0);
 
 	explosionInst->flags |= 0x2040000;
 
 	explosionTh = explosionInst->thread;
-	blowup = explosionTh->object;
+	blowup = (struct Instance **)explosionTh->object;
 
 	// set explosion instance
 	blowup[1] = explosionInst;
@@ -81,7 +81,7 @@ void RB_Blowup_Init(struct Instance *weaponInst)
 
 	// ======== End Of Instance ==========
 
-	struct ScratchpadStruct *sps = 0x1f800108;
+	struct ScratchpadStruct *sps = CTR_SCRATCHPAD_PTR(struct ScratchpadStruct, 0x108);
 
 	// put weapon position on scratchpad
 	sps->Input1.pos[0] = weaponInst->matrix.t[0];
@@ -106,8 +106,8 @@ void RB_Blowup_Init(struct Instance *weaponInst)
 
 	sps->Input1.modelID = weaponInst->model->id;
 
-	sps->Union.ThBuckColl.thread = weaponInst->thread;
-	sps->Union.ThBuckColl.funcCallback = RB_Burst_CollThBucket;
+	SPS_SET_THBUCK_THREAD(sps, weaponInst->thread);
+	SPS_SET_THBUCK_CALLBACK(sps, RB_Burst_CollThBucket);
 
 	PROC_StartSearch_Self(sps);
 
@@ -125,6 +125,6 @@ void RB_Blowup_Init(struct Instance *weaponInst)
 	// check collision with player threads
 	PROC_CollideHitboxWithBucket(gGT->threadBuckets[PLAYER].thread, sps, 0);
 
-	sps->Union.ThBuckColl.funcCallback = RB_Burst_CollLevInst;
+	SPS_SET_THBUCK_CALLBACK(sps, RB_Burst_CollLevInst);
 	return;
 }

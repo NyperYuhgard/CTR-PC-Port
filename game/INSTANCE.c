@@ -69,6 +69,29 @@ struct Instance *INSTANCE_Birth3D(struct Model *model, const char *name, struct 
 	{
 		INSTANCE_Birth(inst, model, name, th, 0xf);
 	}
+#ifdef CTR_NATIVE
+	else
+	{
+		struct JitPool *ip = &sdata->gGT->JitPools.instance;
+		fprintf(stderr, "[CTR Native] INSTANCE_Birth3D: instance pool exhausted (%s) max=%d free=%d taken=%d level=%d\n",
+		        name ? name : "?", ip->maxItems, (int)ip->free.count, (int)ip->taken.count, (int)sdata->gGT->levelID);
+		{
+			/* histogram of instance names still taken, to spot what leaks */
+			char names[24][16]; int counts[24]; int n = 0;
+			for (struct Item *it = ip->taken.first; it != NULL && !CTR_BAD_PTR(it); it = it->next)
+			{
+				struct Instance *ti = (struct Instance *)it;
+				int k;
+				for (k = 0; k < n; k++)
+					if (strncmp(names[k], ti->name, 15) == 0) break;
+				if (k == n && n < 24) { strncpy(names[n], ti->name, 15); names[n][15] = 0; counts[n] = 0; n++; }
+				if (k < n) counts[k]++;
+			}
+			for (int k = 0; k < n; k++)
+				fprintf(stderr, "[CTR Native]   taken: %-15s x%d\n", names[k], counts[k]);
+		}
+	}
+#endif
 
 	return inst;
 }
@@ -87,14 +110,14 @@ struct Instance *INSTANCE_Birth2D(struct Model *model, const char *name, struct 
 	if (inst != NULL)
 	{
 		INSTANCE_Birth(inst, model, name, th, 0x40f);
-	}
 
-	idpp = INST_GETIDPP(inst);
-	idpp[0].pushBuffer = &gGT->pushBuffer_UI;
+		idpp = INST_GETIDPP(inst);
+		idpp[0].pushBuffer = &gGT->pushBuffer_UI;
 
-	for (i = 1; i < gGT->numPlyrCurrGame; i++)
-	{
-		idpp[i].pushBuffer = 0;
+		for (i = 1; i < gGT->numPlyrCurrGame; i++)
+		{
+			idpp[i].pushBuffer = 0;
+		}
 	}
 
 	return inst;
@@ -144,31 +167,19 @@ struct Instance *INSTANCE_BirthWithThread(int modelID, const char *name, int poo
 	    parent      // thread relative
 	);
 
-	/*
-
-	June 1999
-	if (iVar2 == 0) {
-	  printf("%s thread create failed (b)\n",param_2);
-	  do {
-	                // WARNING: Do nothing block with infinite loop
-	  } while( true );
+	if (t == NULL)
+	{
+		return NULL;
 	}
-
-	*/
 
 	t->modelIndex = modelID;
 	inst = INSTANCE_Birth3D(m, name, t);
 
-	/*
-
-	if (iVar3 == 0) {
-	  printf("%s instance create failed (b)\n",param_2);
-	  do {
-	                // WARNING: Do nothing block with infinite loop
-	  } while( true );
+	if (inst == NULL)
+	{
+		PROC_DestroyObject(t->object, t->flags);
+		return NULL;
 	}
-
-	*/
 
 	t->inst = inst;
 
@@ -178,7 +189,7 @@ struct Instance *INSTANCE_BirthWithThread(int modelID, const char *name, int poo
 
 // NOTE(aalhendi): ASM-verified NTSC-U 926 0x80030a50-0x80030aa8.
 // used for every explosion
-struct Instance *INSTANCE_BirthWithThread_Stack(int *spArr)
+struct Instance *INSTANCE_BirthWithThread_Stack(uintptr_t *spArr)
 {
 	// spArr = array on $sp (stack pointer)
 
@@ -205,6 +216,9 @@ void INSTANCE_LevInitAll(struct InstDef *levInstDef, int numInst)
 	struct MetaDataMODEL *meta;
 	struct GameTracker *gGT = sdata->gGT;
 
+	if (levInstDef == NULL || numInst <= 0)
+		return;
+
 	for (int i = 0; i < numInst; i++)
 	{
 		// get first free item in Instance Pool
@@ -224,15 +238,25 @@ void INSTANCE_LevInitAll(struct InstDef *levInstDef, int numInst)
 			return;
 		}
 
+#if defined(__LP64__)
+		memcpy(inst->name, levInstDef->name, sizeof(inst->name));
+		inst->model = levInstDef->model;
+		inst->scale[0] = levInstDef->scale[0];
+		inst->scale[1] = levInstDef->scale[1];
+		inst->scale[2] = levInstDef->scale[2];
+		inst->alphaScale = levInstDef->scale[3];
+		inst->colorRGBA = levInstDef->colorRGBA;
+		inst->flags = levInstDef->flags;
+#else
 		// pointer to InstDef in LEV
 		src = (int *)levInstDef;
 
 		// pointer to instance in pool,
 		// add 8 bytes to skip Prev and Next
-		dst = (int *)((int)inst + 8);
+		dst = (int *)((uintptr_t)inst + 8);
 
 		// copy InstDef data from LEV to instance pool
-		while (src != (int *)((int)levInstDef + 0x20))
+		while (src != (int *)((uintptr_t)levInstDef + 0x20))
 		{
 			dst[0] = src[0];
 			dst[1] = src[1];
@@ -245,6 +269,7 @@ void INSTANCE_LevInitAll(struct InstDef *levInstDef, int numInst)
 		dst[0] = src[0];
 		dst[1] = src[1];
 		dst[2] = src[2];
+#endif
 
 		// 0x10 + (5 * 4) = 0x24
 		inst->unk50 = levInstDef->unk24 - 2;
@@ -280,7 +305,7 @@ void INSTANCE_LevInitAll(struct InstDef *levInstDef, int numInst)
 			idpp[j].pushBuffer = &gGT->pushBuffer[j];
 		}
 
-		modelID = levInstDef->model->id;
+		modelID = levInstDef->model ? levInstDef->model->id : 0;
 
 		// can be -1
 		if ((s16)modelID > 0)
@@ -362,12 +387,18 @@ void INSTANCE_LevInitAll(struct InstDef *levInstDef, int numInst)
 // NOTE(aalhendi): ASM-verified NTSC-U 926 0x80030ed4-0x80030f58.
 void INSTANCE_LevDelayedLInBs(struct InstDef *instDef, int numInstances)
 {
+	if (instDef == NULL || numInstances <= 0)
+		return;
+
 	for (int i = 0; i < numInstances; i++)
 	{
-		struct MetaDataMODEL *meta = COLL_LevModelMeta(instDef->model->id);
+		if (instDef->model != NULL)
+		{
+			struct MetaDataMODEL *meta = COLL_LevModelMeta(instDef->model->id);
 
-		if ((meta != NULL) && (meta->LInB != NULL))
-			meta->LInB(instDef->ptrInstance);
+			if ((meta != NULL) && (meta->LInB != NULL))
+				meta->LInB(instDef->ptrInstance);
+		}
 
 		instDef++;
 	}

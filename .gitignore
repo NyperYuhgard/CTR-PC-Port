@@ -1,7 +1,13 @@
 mods/
 build/
+assets
 assets/
 debug/
+.agents/
+.claude/
+.opencode/
+_bmad/
+.DS_Store
 *.exe
 *.o
 *.gch

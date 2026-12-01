@@ -78,7 +78,7 @@ void RB_MaskWeapon_ThTick(struct Thread *maskTh)
 	maskInst->unk50 = driverInst->unk50;
 	maskInst->unk51 = driverInst->unk51;
 
-	struct MaskHeadScratch *mhs = (struct MaskHeadScratch *)0x1f800108;
+	struct MaskHeadScratch *mhs = CTR_SCRATCHPAD_PTR(struct MaskHeadScratch, 0x108);
 
 	// Set up the First pass (MaskInst)
 
@@ -132,7 +132,7 @@ void RB_MaskWeapon_ThTick(struct Thread *maskTh)
 	{
 		// increment animation frame
 #ifdef CTR_NATIVE
-		{ static int s_60fpsMaskWeaponToggle = 0; if (!IS_NATIVE_60FPS || (s_60fpsMaskWeaponToggle ^= 1)) maskBeamInst->animFrame += 1; }
+		{ if FRAME_GATE_TICK() maskBeamInst->animFrame += 1; }
 #else
 		maskBeamInst->animFrame += 1;
 #endif

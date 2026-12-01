@@ -6,7 +6,7 @@ struct DrawTiresReflectionScratch
 	u32 savedRegs[12];
 	int numPlyr;
 	int playerCounter;
-	struct Icon **wheelSprites;
+	u32 wheelSpritesRetailSlot; // keeps the retail 0x38..0x3b slot so every later offset matches
 	u32 tireColor;
 	int otRangeNormal;
 	int otRangeSecondary;
@@ -35,11 +35,14 @@ struct DrawTiresReflectionScratch
 	s16 depthOffsetEndBytes;
 	int otRangeStart;
 	int otRangeEnd;
+
+	// Host pointer lives past the retail-layout area (8 bytes on LP64).
+	struct Icon **wheelSprites;
 };
 
 _Static_assert(offsetof(struct DrawTiresReflectionScratch, numPlyr) == 0x30);
 _Static_assert(offsetof(struct DrawTiresReflectionScratch, playerCounter) == 0x34);
-_Static_assert(offsetof(struct DrawTiresReflectionScratch, wheelSprites) == 0x38);
+_Static_assert(offsetof(struct DrawTiresReflectionScratch, wheelSpritesRetailSlot) == 0x38);
 _Static_assert(offsetof(struct DrawTiresReflectionScratch, tireColor) == 0x3c);
 _Static_assert(offsetof(struct DrawTiresReflectionScratch, otRangeNormal) == 0x40);
 _Static_assert(offsetof(struct DrawTiresReflectionScratch, otRangeSecondary) == 0x44);
@@ -430,19 +433,24 @@ static struct DrawTiresReflectionProjectedWheel DrawTiresReflection_SelectProjec
 	if (angleValue < 0)
 		selected.jumpIndex += 4;
 
-	selected.wheelSprite = scratch->wheelSprites[spriteIndex];
+	struct Icon *ws = NULL;
+	if (scratch->wheelSprites != NULL)
+	{
+		ws = scratch->wheelSprites[spriteIndex];
+		if (ws == NULL)
+			ws = scratch->wheelSprites[0];
+	}
+	selected.wheelSprite = ws;
 
 	return selected;
 }
 
 static void DrawTiresReflection_CopyIconUV(POLY_FT4 *p, struct Icon *icon)
 {
-	u32 uv23 = *(u32 *)&icon->texLayout.u2;
+	if (icon == NULL)
+		return;
 
-	*(u32 *)&p->u0 = *(u32 *)&icon->texLayout.u0;
-	*(u32 *)&p->u1 = *(u32 *)&icon->texLayout.u1;
-	*(u32 *)&p->u2 = uv23;
-	*(u32 *)&p->u3 = uv23 >> 16;
+	setIconUV(p, icon);
 }
 
 static int DrawTiresReflection_ApplyCornerOrder(struct DrawTiresReflectionScratch *scratch, int jumpIndex, int *selectedOTSlot, int sxy[4])
@@ -534,9 +542,17 @@ static void DrawTiresReflection_LinkPrimitive(struct DrawTiresReflectionScratch 
 	if ((otRangeEnd - selectedOTSlot) < 0)
 		selectedOTSlot = otRangeEnd;
 
+#if defined(__LP64__)
+	uintptr_t base_hi = (uintptr_t)g_gpuArenaBase & 0xFFFFFFFF00000000ULL;
+	if (base_hi == 0) base_hi = 0x100000000ULL;
+	otSlot = (u_long *)(base_hi | (u32)selectedOTSlot);
+#else
 	otSlot = (u_long *)(uintptr_t)selectedOTSlot;
-	p->tag = *otSlot | 0x09000000;
-#ifdef CTR_NATIVE
+#endif
+	p->tag = (*otSlot & 0x00ffffffu) | 0x09000000;
+#if defined(__LP64__)
+	CtrGpu_LinkPrimToOT(otSlot, p);
+#elif defined(CTR_NATIVE)
 	// NOTE(aalhendi): PSX-backfeed blocker: retail stores a 24-bit primitive
 	// address in the OT tag. ctr-native's PC renderer uses full 32-bit host
 	// pointers like addPolyFT4/AddPrim, so only the native write is widened.
@@ -555,6 +571,7 @@ static void DrawTiresReflection_EmitProjectedWheel(struct DrawTiresReflectionScr
 	int splitDelta;
 
 	*(u32 *)&p->r0 = scratch->tireColor;
+	p->code = ((scratch->tireColor >> 24) >= 0x20) ? (u8)(scratch->tireColor >> 24) : 0x2e;
 
 	if (selected->wheelSprite == 0)
 		return;
@@ -639,6 +656,11 @@ static int DrawTiresReflection_StagePlayer(struct DrawTiresReflectionScratch *sc
 		return 0;
 
 	scratch->wheelSprites = driver->wheelSprites;
+	if (scratch->wheelSprites == NULL && sdata->gGT != NULL && sdata->gGT->iconGroup[0] != NULL)
+	{
+		scratch->wheelSprites = ICONGROUP_GETICONS(sdata->gGT->iconGroup[0]);
+		driver->wheelSprites = scratch->wheelSprites;
+	}
 	scratch->tireColor = ((flags & PUSHBUFFER_EXISTS) != 0) ? 0x2e808080 : driver->tireColor;
 
 #ifdef CTR_INTERNAL

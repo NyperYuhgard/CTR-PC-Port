@@ -364,7 +364,7 @@ void DrawFinalLap(struct GameTracker *gGT)
                 DecalFont_DrawLineOT(sdata->lngStrings[LNG_FINAL_LAP], resultPos[0], resultPos[1], FONT_BIG, (JUSTIFY_CENTER | ORANGE), pb->ptrOT);
 
 #ifdef CTR_NATIVE
-{ static int s_60fpsFinalLap = 0; if (!IS_NATIVE_60FPS || (s_60fpsFinalLap ^= 1)) sdata->finalLapTextTimer[i]--; }
+{ if FRAME_GATE_TICK() sdata->finalLapTextTimer[i]--; }
 #else
 sdata->finalLapTextTimer[i]--;
 #endif
@@ -562,7 +562,7 @@ void RenderAllHUD(struct GameTracker *gGT)
                                 if (gGT->overlayTransition > 1)
                                 {
 #ifdef CTR_NATIVE
-{ static int s_60fpsOverlayTrans = 0; if (!IS_NATIVE_60FPS || (s_60fpsOverlayTrans ^= 1)) gGT->overlayTransition--; }
+{ if FRAME_GATE_TICK() gGT->overlayTransition--; }
 #else
 gGT->overlayTransition--;
 #endif
@@ -648,7 +648,7 @@ void RenderAllBoxSceneSplitLines(struct GameTracker *gGT)
 void RenderBucket_QueueAllInstances(struct GameTracker *gGT)
 {
         int lod;
-        int *RBI;
+        struct RenderBucketEntry *RBI;
         int numPlyrCurrGame = NUM_LOCAL_PLAYERS(gGT);
 
         if ((gGT->renderFlags & 0x20) == 0)
@@ -658,12 +658,12 @@ void RenderBucket_QueueAllInstances(struct GameTracker *gGT)
         if ((gGT->gameMode1 & RELIC_RACE) != 0)
                 lod |= 4;
 
-        RBI = RenderBucket_QueueLevInstances(&gGT->cameraDC[0], (u_long *)&gGT->backBuffer->otMem, gGT->ptrRenderBucketInstance,
-                                             (char *)(u32)(u8)sdata->LOD[lod], // this weird cast is what ghidra does
+        RBI = (struct RenderBucketEntry *)RenderBucket_QueueLevInstances(&gGT->cameraDC[0], (u_long *)&gGT->backBuffer->otMem, gGT->ptrRenderBucketInstance,
+                                             (u32)(u8)sdata->LOD[lod],
                                              (char)numPlyrCurrGame, gGT->gameMode1 & PAUSE_ALL);
 
-        RBI = RenderBucket_QueueNonLevInstances(gGT->JitPools.instance.taken.first, (u_long *)&gGT->backBuffer->otMem, (void *)RBI,
-                                                (char *)(u32)(u8)sdata->LOD[lod], // this weird cast is what ghidra does
+        RBI = (struct RenderBucketEntry *)RenderBucket_QueueNonLevInstances(gGT->JitPools.instance.taken.first, (u_long *)&gGT->backBuffer->otMem, (void *)RBI,
+                                                (u32)(u8)sdata->LOD[lod],
                                                 (char)numPlyrCurrGame, gGT->gameMode1 & PAUSE_ALL);
 
         // Aug prototype
@@ -676,7 +676,11 @@ void RenderBucket_QueueAllInstances(struct GameTracker *gGT)
 #endif
 
         // null terminator at end of list
-        *RBI = 0;
+        if (RBI != 0)
+        {
+                RBI->inst = 0;
+                RBI->instPlayerBase = 0;
+        }
 }
 
 void RenderAllNormalParticles(struct GameTracker *gGT)
@@ -768,6 +772,13 @@ void RenderAllTires(struct GameTracker *gGT)
 
         gGT_primMem = &gGT->backBuffer->primMem;
         numPlyrCurrGame = NUM_LOCAL_PLAYERS(gGT);
+        if ((gGT->gameMode1 & MAIN_MENU) != 0)
+        {
+                if (numPlyrCurrGame < gGT->numPlyrNextGame)
+                        numPlyrCurrGame = gGT->numPlyrNextGame;
+                if (numPlyrCurrGame < 1)
+                        numPlyrCurrGame = 1;
+        }
 
         if (gGT->threadBuckets[PLAYER].thread != 0)
         {
@@ -852,13 +863,13 @@ void RenderAllLevelGeometry(struct GameTracker *gGT, struct Level *level1, struc
                 {
                         // relationship between near-clip and far-clip,
                         // for each RenderList LOD set in the level
-                        *(int *)0x1f800014 = 0x1e00;
-                        *(int *)0x1f800018 = 0x640;
-                        *(int *)0x1f80001c = 0x640;
-                        *(int *)0x1f800020 = 0x500;
-                        *(int *)0x1f800024 = 0x280;
-                        *(int *)0x1f800028 = 0x140;
-                        *(int *)0x1f80002c = 0x640 + 0x140;
+                        *CTR_SCRATCHPAD_PTR(int, 0x14) = 0x1e00;
+                        *CTR_SCRATCHPAD_PTR(int, 0x18) = 0x640;
+                        *CTR_SCRATCHPAD_PTR(int, 0x1c) = 0x640;
+                        *CTR_SCRATCHPAD_PTR(int, 0x20) = 0x500;
+                        *CTR_SCRATCHPAD_PTR(int, 0x24) = 0x280;
+                        *CTR_SCRATCHPAD_PTR(int, 0x28) = 0x140;
+                        *CTR_SCRATCHPAD_PTR(int, 0x2c) = 0x640 + 0x140;
                 }
 
                 // every non-cutscene,
@@ -869,28 +880,28 @@ void RenderAllLevelGeometry(struct GameTracker *gGT, struct Level *level1, struc
                         distToScreen = pushBuffer->distanceToScreen_PREV;
 
                         // int and u32 have specific purposes
-                        *(u32 *)0x1f800014 = distToScreen * 0x2080;
-                        if (*(int *)0x1f800014 < 0)
-                                *(int *)0x1f800014 = *(int *)0x1f800014 + 0xff;
-                        *(int *)0x1f800014 = *(int *)0x1f800014 >> 8; // 0x3921
+                        *CTR_SCRATCHPAD_PTR(u32, 0x14) = distToScreen * 0x2080;
+                        if (*CTR_SCRATCHPAD_PTR(int, 0x14) < 0)
+                                *CTR_SCRATCHPAD_PTR(int, 0x14) = *CTR_SCRATCHPAD_PTR(int, 0x14) + 0xff;
+                        *CTR_SCRATCHPAD_PTR(int, 0x14) = *CTR_SCRATCHPAD_PTR(int, 0x14) >> 8; // 0x3921
 
-                        *(int *)0x1f800018 = distToScreen * 0x1a;        // 0x2DB4
-                        *(int *)0x1f80001c = distToScreen * 0x18;        // 0x2A30
-                        *(int *)0x1f800020 = distToScreen * 0xc;         // 0x1518
-                        *(int *)0x1f800024 = distToScreen * 7;           // 0xC4E
-                        *(int *)0x1f80002c = *(int *)0x1f800018 + 0x140; // 0x2EF4
+                        *CTR_SCRATCHPAD_PTR(int, 0x18) = distToScreen * 0x1a;        // 0x2DB4
+                        *CTR_SCRATCHPAD_PTR(int, 0x1c) = distToScreen * 0x18;        // 0x2A30
+                        *CTR_SCRATCHPAD_PTR(int, 0x20) = distToScreen * 0xc;         // 0x1518
+                        *CTR_SCRATCHPAD_PTR(int, 0x24) = distToScreen * 7;           // 0xC4E
+                        *CTR_SCRATCHPAD_PTR(int, 0x2c) = *CTR_SCRATCHPAD_PTR(int, 0x18) + 0x140; // 0x2EF4
 
                         // int and u32 have specific purposes
-                        *(u32 *)0x1f800028 = distToScreen * 0x380;
-                        if (*(int *)0x1f800028 < 0)
-                                *(int *)0x1f800028 = *(int *)0x1f800028 + 0xff;
-                        *(int *)0x1f800028 = *(int *)0x1f800028 >> 8; // 0x627
+                        *CTR_SCRATCHPAD_PTR(u32, 0x28) = distToScreen * 0x380;
+                        if (*CTR_SCRATCHPAD_PTR(int, 0x28) < 0)
+                                *CTR_SCRATCHPAD_PTR(int, 0x28) = *CTR_SCRATCHPAD_PTR(int, 0x28) + 0xff;
+                        *CTR_SCRATCHPAD_PTR(int, 0x28) = *CTR_SCRATCHPAD_PTR(int, 0x28) >> 8; // 0x627
                 }
 
                 RenderLists_PreInit();
                 gGT->bspLeafsDrawn = 0;
 
-                gGT->bspLeafsDrawn += RenderLists_Init1P2P(ptr_mesh_info->bspRoot, gGT->visMem1->visLeafList[0], pushBuffer, (u32)&gGT->LevRenderLists[0],
+                gGT->bspLeafsDrawn += RenderLists_Init1P2P(ptr_mesh_info->bspRoot, gGT->visMem1->visLeafList[0], pushBuffer, &gGT->LevRenderLists[0],
                                                            gGT->visMem1->bspList[0], (char)numPlyrCurrGame);
 
                 // 226-229
@@ -925,7 +936,7 @@ void RenderAllLevelGeometry(struct GameTracker *gGT, struct Level *level1, struc
 
                 for (i = 0; i < numPlyrCurrGame; i++)
                 {
-                        gGT->bspLeafsDrawn += RenderLists_Init1P2P(ptr_mesh_info->bspRoot, gGT->visMem1->visLeafList[i], &gGT->pushBuffer[i], (u32)&gGT->LevRenderLists[i],
+                        gGT->bspLeafsDrawn += RenderLists_Init1P2P(ptr_mesh_info->bspRoot, gGT->visMem1->visLeafList[i], &gGT->pushBuffer[i], &gGT->LevRenderLists[i],
                                                                    gGT->visMem1->bspList[i], (char)numPlyrCurrGame);
                 }
 
@@ -963,7 +974,7 @@ void RenderAllLevelGeometry(struct GameTracker *gGT, struct Level *level1, struc
 
         for (i = 0; i < numPlyrCurrGame; i++)
         {
-                gGT->bspLeafsDrawn += RenderLists_Init3P4P(ptr_mesh_info->bspRoot, gGT->visMem1->visLeafList[i], &gGT->pushBuffer[i], (u32)&gGT->LevRenderLists[i],
+                gGT->bspLeafsDrawn += RenderLists_Init3P4P(ptr_mesh_info->bspRoot, gGT->visMem1->visLeafList[i], &gGT->pushBuffer[i], &gGT->LevRenderLists[i],
                                                            gGT->visMem1->bspList[i]);
         }
 

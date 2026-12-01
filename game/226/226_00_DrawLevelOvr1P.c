@@ -1,18 +1,5 @@
 #include <common.h>
 
-struct DrawLevelOvr1PRenderListSlot
-{
-	struct QuadBlock **ptrQuadBlocksRendered;
-	struct VisMemBspListNode *bspListStart;
-};
-
-struct DrawLevelOvr1PRenderList
-{
-	struct DrawLevelOvr1PRenderListSlot list[5];
-	struct VisMemBspListNode *bspListStart_FullDynamic;
-	struct QuadBlock **ptrQuadBlocksRendered_FullDynamic;
-};
-
 enum DrawLevelOvr1PBucketKind
 {
 	DRAW_LEVEL_OVR1P_BUCKET_QUADBLOCKS_RENDERED,
@@ -125,6 +112,27 @@ static u8 *sDrawLevelOvr1P_ClipRecordStart;
 static u32 sDrawLevelOvr1P_PrimReserveBias;
 static u32 sDrawLevelOvr1P_MosaicReloadSpanOverride;
 static int sDrawLevelOvr1P_ListHandlersSeedRenderedCursor;
+#if defined(__LP64__)
+static u8 *sDrawLevelOvr1P_ClipRecordCursor;
+static void *sDrawLevelOvr_WaterEnvMap;
+static const u32 *sOvr226_VisFaceWordPtr;
+#endif
+
+void DrawLevelOvr_SetWaterEnvMap(void *waterEnvMap)
+{
+#if defined(__LP64__)
+	sDrawLevelOvr_WaterEnvMap = waterEnvMap;
+#endif
+}
+
+void *DrawLevelOvr_GetWaterEnvMap(void)
+{
+#if defined(__LP64__)
+	return sDrawLevelOvr_WaterEnvMap;
+#else
+	return NULL;
+#endif
+}
 
 struct DrawLevelOvr1PScratchVertex
 {
@@ -374,17 +382,38 @@ static u32 DrawLevelOvr1P_GetGridFaceSlotWord(const struct DrawLevelOvr1PScratch
 
 static struct TextureLayout *DrawLevelOvr1P_ResolveTexturePointer(uintptr_t texturePtr)
 {
-	struct TextureLayout *texture;
-
 	if (texturePtr == 0)
 		return NULL;
 
-	if ((texturePtr & 1) != 0)
-		texture = *(struct TextureLayout **)(texturePtr - 1);
-	else
-		texture = (struct TextureLayout *)texturePtr;
+#if defined(__LP64__)
+	uintptr_t base_hi = 0;
+	if (sdata != NULL && sdata->ptrLevelFile != NULL)
+		base_hi = (uintptr_t)sdata->ptrLevelFile & 0xFFFFFFFF00000000ULL;
+	else if (sdata != NULL && sdata->mempack[0].start != NULL)
+		base_hi = (uintptr_t)sdata->mempack[0].start & 0xFFFFFFFF00000000ULL;
 
-	return texture;
+	if ((texturePtr & 0xFFFFFFFF00000000ULL) == 0)
+		texturePtr |= base_hi;
+
+	if ((texturePtr & 1) != 0)
+	{
+		u32 activeTex32 = *(const u32 *)(texturePtr - 1);
+		if (activeTex32 == 0) return NULL;
+		uintptr_t activeTexPtr = (uintptr_t)activeTex32;
+		if ((activeTexPtr & 0xFFFFFFFF00000000ULL) == 0)
+			activeTexPtr |= base_hi;
+		return (struct TextureLayout *)activeTexPtr;
+	}
+	else
+	{
+		return (struct TextureLayout *)texturePtr;
+	}
+#else
+	if ((texturePtr & 1) != 0)
+		return *(struct TextureLayout **)(texturePtr - 1);
+	else
+		return (struct TextureLayout *)texturePtr;
+#endif
 }
 
 static struct TextureLayout *DrawLevelOvr1P_ResolveMidTexture(const struct QuadBlock *block, int faceIndex)
@@ -421,15 +450,6 @@ static const struct Mempack *DrawLevelOvr1P_FindMempackContaining(uintptr_t ptr)
 {
 	const struct Mempack *bestPack = NULL;
 	uintptr_t bestSpan = UINTPTR_MAX;
-	struct GameTracker *gGT = sdata->gGT;
-
-	// PtrMempack can point at inactive mask/podium loads while level1 renders.
-	if ((gGT == NULL) || ((gGT->gameMode2 & LEV_SWAP) == 0))
-	{
-		const struct Mempack *mainPack = &sdata->mempack[0];
-
-		return DrawLevelOvr1P_MempackContains(mainPack, ptr, NULL) ? mainPack : NULL;
-	}
 
 	for (int i = 0; i < 4; i++)
 	{
@@ -486,6 +506,13 @@ static int DrawLevelOvr1P_IsNativeLevelTexturePointer(u32 value)
 	// NOTE(aalhendi): Native classifies host-rebased level texture pointers at
 	// the data boundary; renderer control flow still follows retail sign tests.
 	uintptr_t ptr = (uintptr_t)value;
+#if defined(__LP64__)
+	if ((ptr & 0xFFFFFFFF00000000ULL) == 0 && ptr != 0)
+	{
+		uintptr_t base_hi = (sdata != NULL && sdata->ptrLevelFile != NULL) ? ((uintptr_t)sdata->ptrLevelFile & 0xFFFFFFFF00000000ULL) : 0;
+		ptr |= base_hi;
+	}
+#endif
 
 	if (!DrawLevelOvr1P_IsNativeLevelSpan(ptr, sizeof(struct TextureLayout)))
 		return 0;
@@ -495,6 +522,19 @@ static int DrawLevelOvr1P_IsNativeLevelTexturePointer(u32 value)
 	(void)value;
 	return 0;
 #endif
+}
+
+// Scratchpad slots hold only the low 32 bits of host pointers. Rebuild the full
+// 64-bit address with the same upper half the level file lives in (the same
+// rule IsNativeLevelTexturePointer uses to classify the word).
+static const u8 *DrawLevelOvr1P_RebaseLevelWord(u32 value)
+{
+	uintptr_t ptr = (uintptr_t)value;
+#if defined(__LP64__)
+	if ((ptr & 0xFFFFFFFF00000000ULL) == 0 && ptr != 0 && sdata != NULL && sdata->ptrLevelFile != NULL)
+		ptr |= ((uintptr_t)sdata->ptrLevelFile & 0xFFFFFFFF00000000ULL);
+#endif
+	return (const u8 *)ptr;
 }
 
 static int DrawLevelOvr1P_TreatAsRetailNegativeTextureWord(u32 value)
@@ -528,6 +568,13 @@ static int DrawLevelOvr1P_TryConvertNativeMempackPointerToPsxWord(u32 hostWord, 
 	uintptr_t hostPtr;
 
 	hostPtr = (uintptr_t)hostWord;
+#if defined(__LP64__)
+	if ((hostPtr & 0xFFFFFFFF00000000ULL) == 0 && hostPtr != 0)
+	{
+		uintptr_t base_hi = (sdata != NULL && sdata->ptrLevelFile != NULL) ? ((uintptr_t)sdata->ptrLevelFile & 0xFFFFFFFF00000000ULL) : 0;
+		hostPtr |= base_hi;
+	}
+#endif
 	pack = DrawLevelOvr1P_FindMempackContaining(hostPtr);
 	if (pack == NULL || pack->endOfMemory == NULL)
 		return 0;
@@ -548,19 +595,39 @@ static int DrawLevelOvr1P_TryConvertNativeMempackPointerToPsxWord(u32 hostWord, 
 static struct TextureLayout *DrawLevelOvr1P_ResolveTexturePointerChecked(uintptr_t texturePtr)
 {
 #ifdef CTR_NATIVE
-	struct TextureLayout *texture;
-
 	if (texturePtr == 0)
 		return NULL;
+
+#if defined(__LP64__)
+	uintptr_t base_hi = 0;
+	if (sdata != NULL && sdata->ptrLevelFile != NULL)
+		base_hi = (uintptr_t)sdata->ptrLevelFile & 0xFFFFFFFF00000000ULL;
+	else if (sdata != NULL && sdata->mempack[0].start != NULL)
+		base_hi = (uintptr_t)sdata->mempack[0].start & 0xFFFFFFFF00000000ULL;
+
+	if ((texturePtr & 0xFFFFFFFF00000000ULL) == 0)
+		texturePtr |= base_hi;
+#endif
+
+	struct TextureLayout *texture;
 
 	if ((texturePtr & 1) != 0)
 	{
 		uintptr_t activePtrSlot = texturePtr - 1;
 
+#if defined(__LP64__)
+		u32 activeTex32 = *(const u32 *)activePtrSlot;
+		if (activeTex32 == 0) return NULL;
+		uintptr_t activeTexPtr = (uintptr_t)activeTex32;
+		if ((activeTexPtr & 0xFFFFFFFF00000000ULL) == 0)
+			activeTexPtr |= base_hi;
+		texture = (struct TextureLayout *)activeTexPtr;
+#else
 		if (!DrawLevelOvr1P_IsNativeLevelSpan(activePtrSlot, sizeof(texture)))
 			return NULL;
 
 		texture = *(struct TextureLayout **)activePtrSlot;
+#endif
 	}
 	else
 	{
@@ -608,12 +675,17 @@ static struct TextureLayout *DrawLevelOvr1P_ResolveProjectedMidTexture(const str
 
 	// NOTE(aalhendi): Retail selector bodies load raw `quad+0x1c+slot`.
 	// Native validates the host-rebased word before following it.
+#if defined(__LP64__)
+	u32 texWord32 = *(const u32 *)((const u8 *)block + 0x1c + slotWord);
+	return DrawLevelOvr1P_ResolveTexturePointerChecked((uintptr_t)texWord32);
+#else
 	return DrawLevelOvr1P_ResolveTexturePointerChecked((uintptr_t)*(void *const *)((const u8 *)block + 0x1c + slotWord));
+#endif
 }
 
 static struct TextureLayout *DrawLevelOvr1P_GetTexture(const struct QuadBlock *block, int faceIndex, int numFaces)
 {
-	struct TextureLayout *texture = block->ptr_texture_low;
+	struct TextureLayout *texture = DrawLevelOvr1P_ResolveTexturePointer((uintptr_t)block->ptr_texture_low);
 
 	if (numFaces == 4)
 	{
@@ -907,7 +979,7 @@ static void DrawLevelOvr1P_PrepareDeepestMosaicUv(const struct DrawLevelOvr1PScr
 		sourceOffset += reloadSpan;
 	sourceOffset += *CTR_SCRATCHPAD_PTR(u32, 0x3d8);
 
-	source = (const u8 *)(uintptr_t)(mosaicBase + sourceOffset);
+	source = DrawLevelOvr1P_RebaseLevelWord(mosaicBase + sourceOffset);
 	uv0 = *(const u32 *)(const void *)(source + 0);
 	uv1 = *(const u32 *)(const void *)(source + 4);
 
@@ -984,11 +1056,18 @@ static s32 DrawLevelOvr1P_GetDepthClipThreshold(void)
 
 static u8 *DrawLevelOvr1P_GetClipRecordCursor(void)
 {
+#if defined(__LP64__)
+	return sDrawLevelOvr1P_ClipRecordCursor;
+#else
 	return (u8 *)(uintptr_t)*CTR_SCRATCHPAD_PTR(u32, 0x10);
+#endif
 }
 
 static void DrawLevelOvr1P_SetClipRecordCursor(u8 *cursor)
 {
+#if defined(__LP64__)
+	sDrawLevelOvr1P_ClipRecordCursor = cursor;
+#endif
 	*CTR_SCRATCHPAD_PTR(u32, 0x10) = (u32)(uintptr_t)cursor;
 }
 
@@ -1167,7 +1246,7 @@ static void Ovr226_800a0f78_ProjectFullDynamicLowQuad(struct LevVertex *vertices
 
 static void Ovr226_800a0d20_SeedEntryScratchPointers(struct DrawLevelOvr1PRenderList *renderList, struct PushBuffer *pb)
 {
-	*CTR_SCRATCHPAD_PTR(u32, 0x10) = (u32)(uintptr_t)data.PtrClipBuffer[0];
+	DrawLevelOvr1P_SetClipRecordCursor(data.PtrClipBuffer[0]);
 	*CTR_SCRATCHPAD_PTR(u32, 0xdc) = (u32)(uintptr_t)pb;
 	*CTR_SCRATCHPAD_PTR(u32, 0x60) = (u32)(uintptr_t)renderList;
 }
@@ -2610,10 +2689,33 @@ static int DrawLevelOvr1P_ShouldSetSemiTransFromTpage(u16 tpage)
 	return (tpage & 0x60) != 0x60;
 }
 
+static inline u32 DrawLevelOvr1P_EncodeOtEntry(u_long *otEntry)
+{
+#if defined(__LP64__)
+	return (u32)((uintptr_t)otEntry - g_gpuArenaBase);
+#else
+	return (u32)(uintptr_t)otEntry;
+#endif
+}
+
+static inline u_long *DrawLevelOvr1P_DecodeOtEntry(u32 encoded)
+{
+#if defined(__LP64__)
+	return (u_long *)(g_gpuArenaBase + encoded);
+#else
+	return (u_long *)(uintptr_t)encoded;
+#endif
+}
+
 static void DrawLevelOvr1P_AddRawPrimToOt(struct PrimMem *primMem, u32 *primWords, u32 wordCount, u_long *otEntry)
 {
+#if defined(__LP64__)
+	primWords[0] = ((u32)*otEntry & 0x00ffffff) | (wordCount << 24);
+	*otEntry = (*otEntry & 0xff000000) | (CtrGpu_PrimToOTLink24(primWords) & 0x00ffffff);
+#else
 	primWords[0] = ((u32)*otEntry & 0x00ffffff) | (wordCount << 24);
 	*otEntry = (u32)(uintptr_t)primWords & 0x00ffffff;
+#endif
 	// NOTE(aalhendi): Retail keeps the overlay primitive count in `sp`, seeded
 	// from PrimMem+0x14 and stored back at the epilogue.
 	primMem->unk1++;
@@ -3000,7 +3102,7 @@ static int DrawLevelOvr1P_WriteRenderedClippedRecordAtOt(struct PushBuffer *pb, 
 
 	record = (struct DrawLevelOvr1PClipRecord *)cursor;
 	record->header = DrawLevelOvr1P_GetRenderedClipRecordHeader(block, count);
-	record->otEntry = (u32)(uintptr_t)&pb->ptrOT[otIndex];
+	record->otEntry = DrawLevelOvr1P_EncodeOtEntry(&pb->ptrOT[otIndex]);
 	// NOTE(aalhendi): Retail terminal near writers 0x800a89dc/0x800aa5fc
 	// store the freshly selected scratch UV metadata, not the caller texture.
 	record->tpage = *CTR_SCRATCHPAD_PTR(s16, 0x1a6);
@@ -3042,7 +3144,7 @@ static int DrawLevelOvr1P_WriteWaterRenderedClippedRecordAtOt(struct PushBuffer 
 	// NOTE(aalhendi): Retail water direct helpers 0x800a34d4/0x800a3578 set
 	// bit 31 on clipped-record headers so the consumer keeps the NCLIP result.
 	record->header = count == 4 ? 0x80000001u : 0x80000000u;
-	record->otEntry = (u32)(uintptr_t)&pb->ptrOT[otIndex];
+	record->otEntry = DrawLevelOvr1P_EncodeOtEntry(&pb->ptrOT[otIndex]);
 	record->tpage = *CTR_SCRATCHPAD_PTR(s16, 0x1a6);
 	record->clut = *CTR_SCRATCHPAD_PTR(s16, 0x1a2);
 
@@ -3069,7 +3171,7 @@ static int Ovr226_800a34d4_WriteWaterRenderedClippedRecordAtOtEntry(struct PushB
 	// NOTE(aalhendi): Retail water-rendered clipped-record writers
 	// 0x800a34d4/0x800a3578 store the inherited GP/OT pointer directly.
 	record->header = count == 4 ? 0x80000001u : 0x80000000u;
-	record->otEntry = (u32)(uintptr_t)otEntry;
+	record->otEntry = DrawLevelOvr1P_EncodeOtEntry(otEntry);
 	record->tpage = *CTR_SCRATCHPAD_PTR(s16, 0x1a6);
 	record->clut = *CTR_SCRATCHPAD_PTR(s16, 0x1a2);
 
@@ -3670,7 +3772,7 @@ static int DrawLevelOvr1P_EmitClipRecordGT4Table(struct PushBuffer *pb, struct P
 static int Ovr226_800aaed4_ProjectFourthClipRecordAndDispatchGT4(struct PushBuffer *pb, struct PrimMem *primMem, struct DrawLevelOvr1PScratchVertex *projected,
                                                                  const struct DrawLevelOvr1PClipRecord *record)
 {
-	u_long *otEntry = (u_long *)(uintptr_t)record->otEntry;
+	u_long *otEntry = DrawLevelOvr1P_DecodeOtEntry(record->otEntry);
 
 	Ovr226_800aa858_ProjectClipRecordRawVertex(&projected[3], &record->vertex[3]);
 	DrawLevelOvr1P_PrepareClipRecordDepthScratchRange(projected, 4);
@@ -3709,7 +3811,7 @@ static int Ovr226_800aa848_ProjectFirstThreeClipRecordsAndDispatch(struct PushBu
 	DrawLevelOvr1P_PrepareClipRecordDepthScratchRange(projected, 3);
 	// NOTE(aalhendi): Retail 0x800aa934..0x800aa968 dispatches through scratch
 	// 0x240; native keeps the handler bodies as C cases keyed by copied addresses.
-	return DrawLevelOvr1P_EmitClipRecordGT3Table(pb, primMem, (u_long *)(uintptr_t)record->otEntry, projected, record);
+	return DrawLevelOvr1P_EmitClipRecordGT3Table(pb, primMem, DrawLevelOvr1P_DecodeOtEntry(record->otEntry), projected, record);
 }
 
 static int Ovr226_800aa790_TerminalPreamble(struct PushBuffer *pb, const u8 *cursor, const u8 *end)
@@ -5092,7 +5194,7 @@ static void Ovr226_800a3f74_PrepareGround4x1DeepestUv(const struct DrawLevelOvr1
 		sourceOffset += 0x30;
 	sourceOffset += *CTR_SCRATCHPAD_PTR(u32, 0x3d8);
 
-	source = (const u8 *)(uintptr_t)(mosaicBase + sourceOffset);
+	source = DrawLevelOvr1P_RebaseLevelWord(mosaicBase + sourceOffset);
 	uv0 = *(const u32 *)(const void *)(source + 0);
 	uv1 = *(const u32 *)(const void *)(source + 4);
 
@@ -5313,7 +5415,7 @@ static int Ovr226_800a4dcc_WriteGround4x1RenderedClippedRecordAtOtEntry(struct P
 
 	record = (struct DrawLevelOvr1PClipRecord *)cursor;
 	record->header = DrawLevelOvr1P_GetRenderedClipRecordHeader(block, count);
-	record->otEntry = (u32)(uintptr_t)otEntry;
+	record->otEntry = DrawLevelOvr1P_EncodeOtEntry(otEntry);
 	record->tpage = *CTR_SCRATCHPAD_PTR(s16, 0x1a6);
 	record->clut = *CTR_SCRATCHPAD_PTR(s16, 0x1a2);
 
@@ -5434,7 +5536,7 @@ static void Ovr226_800a4b54_PrepareGround4x1RenderedDeepestUv(const struct DrawL
 		sourceOffset += 0x30;
 	sourceOffset += *CTR_SCRATCHPAD_PTR(u32, 0x3d8);
 
-	source = (const u8 *)(uintptr_t)(mosaicBase + sourceOffset);
+	source = DrawLevelOvr1P_RebaseLevelWord(mosaicBase + sourceOffset);
 	uv0 = *(const u32 *)(const void *)(source + 0);
 	uv1 = *(const u32 *)(const void *)(source + 4);
 
@@ -6454,7 +6556,7 @@ static int Ovr226_800a6d6c_WriteGround4x2RenderedClippedRecordAtOtEntry(struct P
 
 	record = (struct DrawLevelOvr1PClipRecord *)cursor;
 	record->header = DrawLevelOvr1P_GetRenderedClipRecordHeader(block, count);
-	record->otEntry = (u32)(uintptr_t)otEntry;
+	record->otEntry = DrawLevelOvr1P_EncodeOtEntry(otEntry);
 	record->tpage = *CTR_SCRATCHPAD_PTR(s16, 0x1a6);
 	record->clut = *CTR_SCRATCHPAD_PTR(s16, 0x1a2);
 
@@ -6841,7 +6943,7 @@ static int Ovr226_800a898c_WriteDynamicRenderedClippedRecordAtOtEntry(struct Pus
 
 	record = (struct DrawLevelOvr1PClipRecord *)cursor;
 	record->header = DrawLevelOvr1P_GetRenderedClipRecordHeader(block, count);
-	record->otEntry = (u32)(uintptr_t)otEntry;
+	record->otEntry = DrawLevelOvr1P_EncodeOtEntry(otEntry);
 	record->tpage = *CTR_SCRATCHPAD_PTR(s16, 0x1a6);
 	record->clut = *CTR_SCRATCHPAD_PTR(s16, 0x1a2);
 
@@ -7203,7 +7305,7 @@ static int Ovr226_800aa5ac_WriteQuad4x4RenderedClippedRecordAtOtEntry(struct Pus
 
 	record = (struct DrawLevelOvr1PClipRecord *)cursor;
 	record->header = DrawLevelOvr1P_GetRenderedClipRecordHeader(block, count);
-	record->otEntry = (u32)(uintptr_t)otEntry;
+	record->otEntry = DrawLevelOvr1P_EncodeOtEntry(otEntry);
 	record->tpage = *CTR_SCRATCHPAD_PTR(s16, 0x1a6);
 	record->clut = *CTR_SCRATCHPAD_PTR(s16, 0x1a2);
 
@@ -7516,8 +7618,17 @@ static int DrawLevelOvr1P_Emit4x1ListSelectedFace(struct PushBuffer *pb, struct 
 	return Ovr226_800a3c70_Ground4x1SelectorNearGate(pb, primMem, projected, block, faceIndex);
 }
 
+#if defined(__LP64__)
+// NOTE: scratchpad 0x64 is a 32-bit slot; a 64-bit heap pointer must not
+// round-trip through it (it loses the upper 32 bits and faults on write).
+static struct QuadBlock **sDrawLevelOvr1P_RenderedListCursor;
+#endif
+
 static void DrawLevelOvr1P_SetRenderedListCursor(struct QuadBlock **renderedList)
 {
+#if defined(__LP64__)
+	sDrawLevelOvr1P_RenderedListCursor = renderedList;
+#endif
 	*CTR_SCRATCHPAD_PTR(u32, 0x64) = (u32)(uintptr_t)renderedList;
 }
 
@@ -7536,7 +7647,11 @@ static struct QuadBlock **DrawLevelOvr1P_GetRenderedOverflowBase(void)
 
 static struct QuadBlock **DrawLevelOvr1P_GetRenderedListCursor(void)
 {
+#if defined(__LP64__)
+	return sDrawLevelOvr1P_RenderedListCursor;
+#else
 	return (struct QuadBlock **)(uintptr_t)*CTR_SCRATCHPAD_PTR(u32, 0x64);
+#endif
 }
 
 static void DrawLevelOvr1P_AppendRenderedQuadBlock(struct QuadBlock *block)
@@ -7576,18 +7691,21 @@ static void DrawLevelOvr1P_ClearProjectedUv(struct DrawLevelOvr1PScratchVertex *
 static struct TextureLayout *Ovr226_800a1058_PrepareFullDynamicLowUv(struct QuadBlock *block, struct DrawLevelOvr1PScratchVertex *projected)
 {
 	const int *indices = sDrawLevelOvr1PFullDynamicLowIndices;
-	struct TextureLayout *texture = block->ptr_texture_low;
-	u32 uv0;
-	u32 uv1;
-	u32 uv2;
+	struct TextureLayout *texture = DrawLevelOvr1P_ResolveTexturePointer((uintptr_t)block->ptr_texture_low);
+	u32 uv0 = 0;
+	u32 uv1 = 0;
+	u32 uv2 = 0;
 
 	// NOTE(aalhendi): Retail full-dynamic 0x800a0ef4 seeds low-LOD UVs before
 	// choosing either the direct low quad or the near/transition helper table.
 	*CTR_SCRATCHPAD_PTR(u32, 0x194) = 0;
 
-	uv0 = DrawLevelOvr1P_ReadWord(texture, 0);
-	uv1 = DrawLevelOvr1P_ReadWord(texture, 4);
-	uv2 = DrawLevelOvr1P_ReadWord(texture, 8);
+	if (texture != NULL)
+	{
+		uv0 = DrawLevelOvr1P_ReadWord(texture, 0);
+		uv1 = DrawLevelOvr1P_ReadWord(texture, 4);
+		uv2 = DrawLevelOvr1P_ReadWord(texture, 8);
+	}
 	*CTR_SCRATCHPAD_PTR(u32, 0x1a0) = uv0;
 	*CTR_SCRATCHPAD_PTR(u32, 0x1a4) = uv1;
 	*CTR_SCRATCHPAD_PTR(u32, 0x1a8) = uv2;
@@ -8171,6 +8289,9 @@ static void Ovr226_800a0f0c_SeedFullDynamicVisibilityScratch(const int *visFaceL
 	u32 blockID = (u16)block->blockID;
 	const u32 *word = (const u32 *)((const u8 *)visFaceList + ((blockID >> 3) & 0x1fc));
 
+#if defined(__LP64__)
+	sOvr226_VisFaceWordPtr = word;
+#endif
 	*CTR_SCRATCHPAD_PTR(u32, 0xc0) = (u32)(uintptr_t)word;
 	*CTR_SCRATCHPAD_PTR(u32, 0xbc) = blockID & 0x1f;
 	*CTR_SCRATCHPAD_PTR(u32, 0xc4) = *word;
@@ -8184,11 +8305,19 @@ static int Ovr226_800a0f34_ConsumeFullDynamicVisibilityBit(void)
 
 	if (bitIndex < 0)
 	{
-		u32 *wordPtr = (u32 *)(uintptr_t)*CTR_SCRATCHPAD_PTR(u32, 0xc0);
+#if defined(__LP64__)
+		const u32 *wordPtr = sOvr226_VisFaceWordPtr;
+#else
+		const u32 *wordPtr = (const u32 *)(uintptr_t)*CTR_SCRATCHPAD_PTR(u32, 0xc0);
+#endif
 
 		bitIndex = 0x1f;
-		word = wordPtr[1];
-		wordPtr++;
+		word = wordPtr ? wordPtr[1] : 0;
+		if (wordPtr != NULL)
+			wordPtr++;
+#if defined(__LP64__)
+		sOvr226_VisFaceWordPtr = wordPtr;
+#endif
 		*CTR_SCRATCHPAD_PTR(u32, 0xc0) = (u32)(uintptr_t)wordPtr;
 		*CTR_SCRATCHPAD_PTR(u32, 0xc4) = word;
 	}
@@ -8206,7 +8335,7 @@ static int Ovr226_800a0ef4_DrawFullDynamicBspList(struct VisMemBspListNode *slot
 	while (slot != NULL)
 	{
 		struct BSP *bsp = slot->bsp;
-		struct QuadBlock *block = bsp->data.leaf.ptrQuadBlockArray;
+		struct QuadBlock *block = BSP_LEAF_QUADS(bsp);
 		s32 quadCount = bsp->data.leaf.numQuads;
 
 		*CTR_SCRATCHPAD_PTR(s32, 0x68) = quadCount;
@@ -8304,7 +8433,7 @@ static int DrawLevelOvr1P_DrawSplitGroundListABspList(struct VisMemBspListNode *
 	while (slot != NULL)
 	{
 		struct BSP *bsp = slot->bsp;
-		struct QuadBlock *block = bsp->data.leaf.ptrQuadBlockArray;
+		struct QuadBlock *block = BSP_LEAF_QUADS(bsp);
 		s32 quadCount = bsp->data.leaf.numQuads;
 
 		*CTR_SCRATCHPAD_PTR(s32, 0x68) = quadCount;
@@ -8362,7 +8491,7 @@ static int Ovr226_800a36a8_DrawGround4x1BspList(struct VisMemBspListNode *slot, 
 	while (slot != NULL)
 	{
 		struct BSP *bsp = slot->bsp;
-		struct QuadBlock *block = bsp->data.leaf.ptrQuadBlockArray;
+		struct QuadBlock *block = BSP_LEAF_QUADS(bsp);
 		s32 quadCount = bsp->data.leaf.numQuads;
 
 		*CTR_SCRATCHPAD_PTR(s32, 0x68) = quadCount;
@@ -8544,7 +8673,7 @@ static int Ovr226_800a4fa0_DrawGround4x2BspList(struct VisMemBspListNode *slot, 
 	while (slot != NULL)
 	{
 		struct BSP *bsp = slot->bsp;
-		struct QuadBlock *block = bsp->data.leaf.ptrQuadBlockArray;
+		struct QuadBlock *block = BSP_LEAF_QUADS(bsp);
 		s32 quadCount = bsp->data.leaf.numQuads;
 
 		*CTR_SCRATCHPAD_PTR(s32, 0x68) = quadCount;
@@ -8602,7 +8731,7 @@ static int Ovr226_800a6f40_DrawDynamicBspList(struct VisMemBspListNode *slot, st
 	while (slot != NULL)
 	{
 		struct BSP *bsp = slot->bsp;
-		struct QuadBlock *block = bsp->data.leaf.ptrQuadBlockArray;
+		struct QuadBlock *block = BSP_LEAF_QUADS(bsp);
 		s32 quadCount = bsp->data.leaf.numQuads;
 
 		*CTR_SCRATCHPAD_PTR(s32, 0x68) = quadCount;
@@ -8660,7 +8789,7 @@ static int Ovr226_800a8b60_DrawWideDynamicBspList(struct VisMemBspListNode *slot
 	while (slot != NULL)
 	{
 		struct BSP *bsp = slot->bsp;
-		struct QuadBlock *block = bsp->data.leaf.ptrQuadBlockArray;
+		struct QuadBlock *block = BSP_LEAF_QUADS(bsp);
 		s32 quadCount = bsp->data.leaf.numQuads;
 
 		*CTR_SCRATCHPAD_PTR(s32, 0x68) = quadCount;
@@ -9252,7 +9381,18 @@ static int DrawLevelOvr1P_DrawWaterListQuadBlock(struct PushBuffer *pb, struct P
 
 static void Ovr226_800a1e30_SeedWaterListState(void)
 {
+#if defined(__LP64__)
+	u32 *waterEnvMap = (u32 *)DrawLevelOvr_GetWaterEnvMap();
+#else
 	u32 *waterEnvMap = (u32 *)(uintptr_t)*CTR_SCRATCHPAD_PTR(u32, 0x88);
+#endif
+
+	if (waterEnvMap == NULL)
+	{
+		*CTR_SCRATCHPAD_PTR(u32, 0x1a0) = 0;
+		*CTR_SCRATCHPAD_PTR(u32, 0x1a4) = 0;
+		return;
+	}
 
 	// NOTE(aalhendi): Retail 0x800a1e30 uses the global 1P retry list, not the
 	// current render-list field, before walking the water BSP list.
@@ -9299,7 +9439,7 @@ static int Ovr226_800a1e30_DrawWaterBspList(struct VisMemBspListNode *slot, stru
 	while (slot != NULL)
 	{
 		struct BSP *bsp = slot->bsp;
-		struct QuadBlock *block = bsp->data.leaf.ptrQuadBlockArray;
+		struct QuadBlock *block = BSP_LEAF_QUADS(bsp);
 		s32 quadCount = bsp->data.leaf.numQuads;
 
 		*CTR_SCRATCHPAD_PTR(s32, 0x68) = quadCount;
@@ -9743,7 +9883,15 @@ static int DrawLevelOvr1P_DrawRenderedQuadBlocks(struct QuadBlock **renderedList
 
 static void *DrawLevelOvr1P_GetRenderListField(struct DrawLevelOvr1PRenderList *renderList, int offset)
 {
+#if defined(__LP64__)
+	int index = offset / (int)sizeof(u32);
+	if (index < 0 || index >= 12)
+		return NULL;
+	void **fields = (void **)renderList;
+	return fields[index];
+#else
 	return *(void **)((u8 *)renderList + offset);
+#endif
 }
 
 static void Ovr226_800a0d34_SetEntryGteAndCameraScratch(struct PushBuffer *pb)
@@ -9860,6 +10008,7 @@ static int Ovr226_800a0cbc_Entry(void *LevRenderList, struct PushBuffer *pb, str
 	if (VisMem10 == NULL)
 		return 1;
 
+	DrawLevelOvr_SetWaterEnvMap(waterEnvMap);
 	*CTR_SCRATCHPAD_PTR(u32, 0x88) = (u32)(uintptr_t)waterEnvMap;
 
 	if (mesh->ptrQuadBlockArray == NULL)

@@ -95,13 +95,14 @@ void UI_BattleDrawHeadArrows(struct Driver *player)
 		struct PrimMem *primMem = &gGT->backBuffer->primMem;
 
 		p = primMem->curr;
-		if ((int)p > (int)primMem->endMin100)
+		if (p > (G3_SEMITRANS *)primMem->endMin100)
 			return;
 
 		primMem->curr = p + 1;
 
+		setlen(p, 8);
 		p->tpage = 0xe1000a20;
-		p->g3.tag = 0;
+		setPolyG3(&p->g3);
 
 		p->g3.code = 0x32;
 
@@ -131,7 +132,6 @@ void UI_BattleDrawHeadArrows(struct Driver *player)
 
 		u_long *ot = gGT->pushBuffer[playerID].ptrOT;
 
-		*(int *)p = *ot | 0x8000000;
-		*ot = CtrGpu_PrimToOTLink24(p);
+		addPrim(ot, p);
 	}
 }

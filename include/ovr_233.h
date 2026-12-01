@@ -79,7 +79,6 @@ union CsOpcodeArg
 {
 	int i;
 	u32 u;
-	char *ptr;
 };
 
 struct CsOpcodeMeta
@@ -685,7 +684,7 @@ struct CreditsLevHeader
 	// char* ptrStrings[0];
 };
 
-#define CREDITSHEADER_GETSTRINGS(x) ((u32)x + sizeof(struct CreditsLevHeader))
+#define CREDITSHEADER_GETSTRINGS(x) ((uintptr_t)x + sizeof(struct CreditsLevHeader))
 
 #ifndef CTR_NATIVE
 _Static_assert(OFFSETOF(struct CreditsLevHeader, numStrings) == 0x4);

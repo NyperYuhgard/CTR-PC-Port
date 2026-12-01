@@ -184,6 +184,7 @@ void CS_Garage_MenuProc(struct RectMenu *param_1)
 					return;
 
 				primMem->curr = p + 1;
+				setPolyG4(p);
 
 				// color data
 				*(int *)&p->r0 = barColor[0] | 0x38000000;
@@ -212,8 +213,7 @@ void CS_Garage_MenuProc(struct RectMenu *param_1)
 				// pointer to OT memory
 				void *ot = gGT->pushBuffer_UI.ptrOT;
 
-				*(int *)p = (*(int *)ot & 0xffffff) | 0x8000000;
-				*(int *)ot = (int)CtrGpu_PrimToOTLink24(p);
+				addPrim(ot, p);
 			}
 
 			segmentStart += segmentLen;

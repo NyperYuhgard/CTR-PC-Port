@@ -1,3 +1,4 @@
+#include <math.h>
 #include <platform/native_input.h>
 
 #include <common.h>
@@ -252,11 +253,20 @@ internal void NativeInput_DefaultMappings(void)
 		s_keyboardMappings[p].kc_cross = SDL_SCANCODE_C;
 
 		s_keyboardMappings[p].kc_l1 = SDL_SCANCODE_LSHIFT;
+#if defined(__APPLE__)
+		// Mac keyboards have no right Ctrl and Ctrl+arrows are taken by Mission Control.
+		s_keyboardMappings[p].kc_l2 = SDL_SCANCODE_Q;
+#else
 		s_keyboardMappings[p].kc_l2 = SDL_SCANCODE_LCTRL;
+#endif
 		s_keyboardMappings[p].kc_l3 = SDL_SCANCODE_LEFTBRACKET;
 
 		s_keyboardMappings[p].kc_r1 = SDL_SCANCODE_RSHIFT;
+#if defined(__APPLE__)
+		s_keyboardMappings[p].kc_r2 = SDL_SCANCODE_E;
+#else
 		s_keyboardMappings[p].kc_r2 = SDL_SCANCODE_RCTRL;
+#endif
 		s_keyboardMappings[p].kc_r3 = SDL_SCANCODE_RIGHTBRACKET;
 
 		s_keyboardMappings[p].kc_dpad_up = SDL_SCANCODE_UP;
@@ -315,6 +325,37 @@ internal s32 NativeInput_ControllerButtonState(SDL_Gamepad *controller, s32 butt
 		return 0;
 
 	return SDL_GetGamepadButton(controller, (SDL_GamepadButton)buttonOrAxis) * 32767;
+}
+
+/*
+ * Modern gamepad sticks have a circular range, so on a diagonal each axis only
+ * reaches ~70% (0.707) of full deflection. The PSX pad (and emulators) report
+ * a square range, where a diagonal can reach full deflection on both axes.
+ * Stretch the circle onto the square: scale both axes by r / max(|x|,|y|).
+ */
+internal void NativeInput_CircleToSquare(s32 *x, s32 *y)
+{
+	float fx = (float)*x / 32768.0f;
+	float fy = (float)*y / 32768.0f;
+	float ax = fabsf(fx);
+	float ay = fabsf(fy);
+	float m = ax > ay ? ax : ay;
+	float r;
+
+	if (m <= 0.0f)
+		return;
+
+	r = sqrtf(fx * fx + fy * fy);
+	fx *= r / m;
+	fy *= r / m;
+
+	if (fx > 1.0f) fx = 1.0f;
+	if (fx < -1.0f) fx = -1.0f;
+	if (fy > 1.0f) fy = 1.0f;
+	if (fy < -1.0f) fy = -1.0f;
+
+	*x = (s32)(fx * 32767.0f);
+	*y = (s32)(fy * 32767.0f);
 }
 
 internal u8 NativeInput_AxisToByte(s32 axis)
@@ -391,10 +432,20 @@ internal void NativeInput_ApplyController(s32 slot)
 	}
 
 	NativeInput_SetSnapshotButtons(snapshot, buttons);
-	snapshot->analog[0] = NativeInput_AxisToByte(NativeInput_ControllerButtonState(controller, mapping->gc_axis_right_x));
-	snapshot->analog[1] = NativeInput_AxisToByte(NativeInput_ControllerButtonState(controller, mapping->gc_axis_right_y));
-	snapshot->analog[2] = NativeInput_AxisToByte(NativeInput_ControllerButtonState(controller, mapping->gc_axis_left_x));
-	snapshot->analog[3] = NativeInput_AxisToByte(NativeInput_ControllerButtonState(controller, mapping->gc_axis_left_y));
+	{
+		s32 rx = NativeInput_ControllerButtonState(controller, mapping->gc_axis_right_x);
+		s32 ry = NativeInput_ControllerButtonState(controller, mapping->gc_axis_right_y);
+		s32 lx = NativeInput_ControllerButtonState(controller, mapping->gc_axis_left_x);
+		s32 ly = NativeInput_ControllerButtonState(controller, mapping->gc_axis_left_y);
+
+		NativeInput_CircleToSquare(&rx, &ry);
+		NativeInput_CircleToSquare(&lx, &ly);
+
+		snapshot->analog[0] = NativeInput_AxisToByte(rx);
+		snapshot->analog[1] = NativeInput_AxisToByte(ry);
+		snapshot->analog[2] = NativeInput_AxisToByte(lx);
+		snapshot->analog[3] = NativeInput_AxisToByte(ly);
+	}
 }
 
 internal u16 NativeInput_ReadKeyboardMapping(const struct NativeInputKeyboardMapping *mapping)
@@ -408,19 +459,28 @@ internal u16 NativeInput_ReadKeyboardMapping(const struct NativeInputKeyboardMap
 		buttons &= ~0x8000;
 	if (s_keyboardState[mapping->kc_circle])
 		buttons &= ~0x2000;
-	if (s_keyboardState[mapping->kc_triangle])
+	if (s_keyboardState[mapping->kc_triangle] || s_keyboardState[SDL_SCANCODE_ESCAPE] || s_keyboardState[SDL_SCANCODE_BACKSPACE])
 		buttons &= ~0x1000;
-	if (s_keyboardState[mapping->kc_cross])
+	if (s_keyboardState[mapping->kc_cross] || s_keyboardState[SDL_SCANCODE_KP_ENTER])
 		buttons &= ~0x4000;
 	if (s_keyboardState[mapping->kc_l1])
 		buttons &= ~0x400;
-	if (s_keyboardState[mapping->kc_l2])
+	if (s_keyboardState[mapping->kc_l2]
+#if defined(__APPLE__)
+	    // Saved configs from before the Mac defaults still bind L2/R2 to Ctrl; keep Q/E working for them.
+	    || (mapping->kc_l2 == SDL_SCANCODE_LCTRL && s_keyboardState[SDL_SCANCODE_Q])
+#endif
+	)
 		buttons &= ~0x100;
 	if (s_keyboardState[mapping->kc_l3])
 		buttons &= ~0x2;
 	if (s_keyboardState[mapping->kc_r1])
 		buttons &= ~0x800;
-	if (s_keyboardState[mapping->kc_r2])
+	if (s_keyboardState[mapping->kc_r2]
+#if defined(__APPLE__)
+	    || (mapping->kc_r2 == SDL_SCANCODE_RCTRL && s_keyboardState[SDL_SCANCODE_E])
+#endif
+	)
 		buttons &= ~0x200;
 	if (s_keyboardState[mapping->kc_r3])
 		buttons &= ~0x4;
@@ -456,9 +516,13 @@ internal void NativeInput_ApplyKeyboard(s32 slot, u16 keyboardButtons)
 	if (((s_activeKeyboardControllers & (1 << slot)) == 0))
 		return;
 
-	snapshot->connected = 1;
-	snapshot->status = 0;
-	snapshot->id = NATIVE_INPUT_PAD_DIGITAL;
+	/* Keep analog id/sticks when a gamepad already filled this slot. */
+	if (snapshot->connected == 0)
+	{
+		snapshot->connected = 1;
+		snapshot->status = 0;
+		snapshot->id = NATIVE_INPUT_PAD_DIGITAL;
+	}
 	buttons = NativeInput_GetSnapshotButtons(snapshot);
 	NativeInput_SetSnapshotButtons(snapshot, buttons & keyboardButtons);
 }
@@ -475,7 +539,7 @@ internal s32 NativeInput_FindSlotForDeviceIndex(Sint32 deviceIndex)
 
 	for (slot = 0; slot < NATIVE_INPUT_PHYSICAL_SLOT_COUNT; slot++)
 	{
-		if ((s_controllerToSlotMapping[slot] < 0) && (s_controllers[slot].controller == NULL) && ((s_activeKeyboardControllers & (1 << slot)) == 0) && ((s_disabledSlots & (1 << slot)) == 0))
+		if ((s_controllerToSlotMapping[slot] < 0) && (s_controllers[slot].controller == NULL) && ((s_disabledSlots & (1 << slot)) == 0))
 			return slot;
 	}
 
@@ -862,8 +926,13 @@ static const char *s_keyBindingNames[PLATFORM_INPUT_BINDING_COUNT] = {
 
 static const int s_keyBindingDefaults[PLATFORM_INPUT_BINDING_COUNT] = {
 	SDL_SCANCODE_X, SDL_SCANCODE_V, SDL_SCANCODE_Z, SDL_SCANCODE_C,
+#if defined(__APPLE__)
+	SDL_SCANCODE_LSHIFT, SDL_SCANCODE_Q, SDL_SCANCODE_LEFTBRACKET,
+	SDL_SCANCODE_RSHIFT, SDL_SCANCODE_E, SDL_SCANCODE_RIGHTBRACKET,
+#else
 	SDL_SCANCODE_LSHIFT, SDL_SCANCODE_LCTRL, SDL_SCANCODE_LEFTBRACKET,
 	SDL_SCANCODE_RSHIFT, SDL_SCANCODE_RCTRL, SDL_SCANCODE_RIGHTBRACKET,
+#endif
 	SDL_SCANCODE_RETURN, SDL_SCANCODE_SPACE,
 	SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT
 };

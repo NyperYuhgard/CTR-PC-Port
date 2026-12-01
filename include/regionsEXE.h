@@ -1617,7 +1617,7 @@ struct Data
 	// 80082788 -- JpnTrial
 	// 80083b74 -- EurRetail
 	// 80086b1c -- JpnRetail
-	int voiceSetPtr[0x10];
+	uintptr_t voiceSetPtr[0x10];
 
 	// 800838dc -- UsaRetail
 	u8 voiceID[0x18];
@@ -1655,25 +1655,25 @@ struct Data
 	// 80082910 -- JpnTrial
 	// 80083ce8 -- EurRetail
 	// 80086ca4 -- JpnRetail
-	int driverModelExtras[3]; // maybe should be `struct Model**[3]`
+	uintptr_t driverModelExtras[3];
 
 	// 80083a1c
-	int podiumModel_firstPlace;
-	int podiumModel_secondPlace;
-	int podiumModel_thirdPlace;
-	int podiumModel_tawna;
+	uintptr_t podiumModel_firstPlace;
+	uintptr_t podiumModel_secondPlace;
+	uintptr_t podiumModel_thirdPlace;
+	uintptr_t podiumModel_tawna;
 
 	// 80083a2c
-	int podiumModel_unk1;
+	uintptr_t podiumModel_unk1;
 
 	// 80083a30
-	int podiumModel_dingoFire;
+	uintptr_t podiumModel_dingoFire;
 
 	// 80083a34
-	int podiumModel_unk2;
+	uintptr_t podiumModel_unk2;
 
 	// 80083a38
-	int podiumModel_podiumStands; // maybe should be a ptr of some sort instead of `int`
+	uintptr_t podiumModel_podiumStands;
 
 	// 80083a3c
 	struct LoadQueueSlot currSlot;
@@ -2701,7 +2701,7 @@ struct sData
 
 // Other builds move these elsewhere
 #if BUILD == EurRetail
-	int XNFf_ptr;
+	void *XNFf_ptr;
 	int unk_8008D344;
 #endif
 
@@ -2820,7 +2820,7 @@ struct sData
 	// 8008bfe0 - JpnTrial
 	// 8008d41c - EurRetail
 	// 80090490 - JpnRetail
-	int ptrMPK; // maybe is `void*` instead of `int`
+	void *ptrMPK;
 
 	// 8008d08c
 	// ptrLEV, stored here during loading,
@@ -2832,7 +2832,7 @@ struct sData
 	// 8008bfe8 - JpnTrial
 	// 8008d424 - EurRetail
 	// 80090498 - JpnRetail
-	int PatchMem_Ptr;
+	void *PatchMem_Ptr;
 
 #if BUILD >= UsaRetail
 	// 8008d094 - size of PatchMem
@@ -3265,7 +3265,7 @@ struct sData
 	// 8008c3d0 JpnTrial
 	// 8008d814 EurRetail
 	// 80090884 JpnRetail
-	int ptrToMemcardBuffer1;
+	uintptr_t ptrToMemcardBuffer1;
 
 	// 8008b8d0 Sep3
 	// 8008d474 UsaRetail
@@ -3364,10 +3364,10 @@ struct sData
 	// 8008c40c JpnTrial
 	// 8008d858 EurRetail
 	// 800908cc JpnRetail
-	int ptrPushBufferUI;
+	struct PushBuffer *ptrPushBufferUI;
 
 	// 8008d4b8
-	int ptrFruitDisp; // should maybe be `struct Instance*` instead of `int`?
+	struct Instance *ptrFruitDisp;
 
 	// 8008d4bc
 	int menuReadyToPass;
@@ -3846,7 +3846,7 @@ struct sData
 	struct EngineFX *howl_metaEngineFX;
 
 	// 8008d7d4
-	int howl_endOfHowl;
+	uintptr_t howl_endOfHowl;
 
 	// 8008d7d8
 	struct OtherFX *howl_metaOtherFX;
@@ -4156,7 +4156,7 @@ struct sData
 	// 8008c84c -- JpnTrial
 	// 8008dca8 -- EurRetail
 	// 80090d1c -- JpnRetail
-	int ptrLoadSaveObj;
+	void *ptrLoadSaveObj;
 
 // 8008bd24 -- SepReview
 // 8008d8f8 -- UsaRetail
@@ -4691,7 +4691,11 @@ struct sData
 	// ==================================
 
 	// 80096194 -- next variable
-	int backupParams_FUN_8002cf28[4];
+	union
+	{
+		int backupParams_FUN_8002cf28[sizeof(struct Voiceline) / sizeof(int)];
+		struct Voiceline backupVoiceline;
+	};
 
 	// 800961a4
 	struct LinkedList Voiceline1;
@@ -4706,24 +4710,7 @@ struct sData
 	int unk_hole2;
 
 	// 800961c4
-	// eight members, 0x10 each
-	struct
-	{
-		// 0x0
-		void *next;
-
-		// 0x4
-		void *prev;
-
-		// 0x8
-		s16 voiceID;        // param_1
-		char characterID_1; // param_2
-		char characterID_2; // param_3
-
-		// 0xC
-		int startFrame;
-
-	} voicelinePool[8];
+	struct Voiceline voicelinePool[8];
 
 	// 80096244
 	int timeSet1[0x10];

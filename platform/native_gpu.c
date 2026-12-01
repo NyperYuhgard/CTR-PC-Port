@@ -953,36 +953,53 @@ void ParsePrimitivesLinkedList(u32 *p, int singlePrimitive)
 	}
 	else
 	{
+		int maxPrims = 65536;
 		// walk OT_TAG linked list
-		for (uintptr_t basePacket = (uintptr_t)p;; basePacket = (uintptr_t)nextPrim(basePacket))
+		for (uintptr_t basePacket = (uintptr_t)p; basePacket && --maxPrims > 0; basePacket = (uintptr_t)nextPrim((const void *)basePacket))
 		{
 			const int tagLength = getlen(basePacket);
-			if (tagLength > 0)
+			if (tagLength > 0 && tagLength <= 32)
 			{
-				if (tagLength > 32)
-				{
-					NATIVE_GPU_ERROR("got invalid tag length %d, code %d\n", tagLength, ((P_TAG *)basePacket)->code);
-				}
-
 				uintptr_t currentPacket = basePacket;
 				const uintptr_t endPacket = basePacket + (tagLength + P_LEN) * sizeof(u32);
 				int primLength = 0;
 				if (currentPacket < endPacket)
 				{
 					primLength = ParsePrimitive((P_TAG *)currentPacket);
+					if (primLength <= 0)
+					{
+						if (isendprim(basePacket))
+							break;
+						continue;
+					}
 					currentPacket += (primLength + P_LEN) * sizeof(u32);
 				}
 
 				while (currentPacket < endPacket)
 				{
 					primLength = ParseTaglessPrimitive((u32 *)currentPacket);
+					if (primLength <= 0)
+						break;
 					currentPacket += primLength * sizeof(u32);
 				}
 
 				if (currentPacket != endPacket)
 				{
-					NATIVE_GPU_ERROR("did not output valid primitive or ptag length is not valid (diff=%d)\n", endPacket - currentPacket);
+					const u32 *pw = (const u32 *)basePacket;
+					NATIVE_GPU_ERROR("did not output valid primitive (diff=%d, base=%p, tagLen=%d, code=0x%02x, primLen=%d, words: %08x %08x %08x %08x)\n",
+						(int)(endPacket - currentPacket), (void *)basePacket, tagLength, ((P_TAG *)basePacket)->code, primLength,
+						pw[0], pw[1], pw[2], pw[3]);
 				}
+			}
+			else if (tagLength > 32)
+			{
+				const u32 *pw = (const u32 *)basePacket;
+				NATIVE_GPU_ERROR("got invalid tag length %d, code %d at %p (words: %08x %08x %08x %08x %08x %08x %08x %08x)\n",
+					tagLength, ((P_TAG *)basePacket)->code, (void *)basePacket,
+					pw[0], pw[1], pw[2], pw[3], pw[4], pw[5], pw[6], pw[7]);
+				if (isendprim(basePacket))
+					break;
+				continue;
 			}
 
 			GPUDrawSplit *lastSplit = &s_gpu.splits[s_gpu.splitIndex];
@@ -1648,7 +1665,7 @@ int ParsePrimitive(P_TAG *polyTag)
 		{
 			primLength = 2;
 		}
-		else if (polyTag->len == 0 && *(u32 *)polyTag == 0)
+		else if (polyTag->len == 0)
 		{
 			// CTR ghost transparency packets include raw GPU NOP words between
 			// draw-mode changes and triangle commands. They consume exactly one
@@ -1754,7 +1771,19 @@ int ParsePrimitive(P_TAG *polyTag)
 
 	if (primLength == 0 && !handledZeroLength)
 	{
-		NATIVE_GPU_ERROR("Unhandled zero length %0x primitive\n", primType);
+#ifdef CTR_INTERNAL
+		static int s_unhandledPrimLogCount = 0;
+		if (s_unhandledPrimLogCount < 20)
+		{
+			s_unhandledPrimLogCount++;
+			const u32 *w = (const u32 *)polyTag;
+			NATIVE_GPU_ERROR("Unhandled zero length %0x primitive: code=0x%02x len=%d addr=0x%06x | %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
+			                 primType, polyTag->code, polyTag->len, polyTag->addr,
+			                 w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9]);
+		}
+#endif
+		if (polyTag->len > 0)
+			primLength = polyTag->len;
 	}
 
 	return primLength;
@@ -1780,7 +1809,7 @@ int ParseTaglessPrimitive(u32 *command)
 	if (primLength == 0)
 	{
 		NATIVE_GPU_ERROR("Unhandled tagless primitive %08x\n", code);
-		return 1;
+		return 0;
 	}
 
 	return primLength;

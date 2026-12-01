@@ -13,22 +13,42 @@ static void (*const LOAD_DriverMPK_SetPointer)(struct LoadQueueSlot *) = (void (
 static void LOAD_Callback_DriverModels_Netplay(struct LoadQueueSlot *lqs)
 {
         struct GameTracker *gGT = sdata->gGT;
-        int ptrMPK = (int)lqs->ptrDestination;
+        uintptr_t ptrMPK = (uintptr_t)lqs->ptrDestination;
         if (ptrMPK != 0)
         {
-                int **plyrObjList = (int **)((u32)ptrMPK + 4);
-                if (plyrObjList != NULL && *plyrObjList != NULL)
+                static struct Model *s_netplayModels[16];
+                const uint32_t *raw32 = (const uint32_t *)(ptrMPK + 4);
+                uintptr_t base_hi = ptrMPK & 0xFFFFFFFF00000000ULL;
+                int count = 0;
+                while (*raw32 != 0 && count < 8)
                 {
-                        /* Register up to 8 models (a 1P pack has 8 karts) */
-                        LibraryOfModels_Store(gGT, 8, (struct Model **)plyrObjList);
+                        s_netplayModels[count++] = (struct Model *)(base_hi | (uintptr_t)(*raw32));
+                        raw32++;
+                }
+                if (count > 0)
+                {
+                        LibraryOfModels_Store(gGT, count, s_netplayModels);
                 }
         }
         BFDBG_PRINTF("Callback_DriverModels_Netplay: registered models from pack at %p", lqs->ptrDestination);
 }
 #endif
 
+#ifdef CTR_NATIVE
+/* Retail's main-menu LEV only contains the 15 character preview models, N. Oxide has none
+ * (the "oxide mod" adds it). Load his racer model (HI lod) while the menu is loading, so the
+ * character-select preview can fall back to it. Raw file pointer (model struct), 0 if absent. */
+uintptr_t g_menuOxideModelRaw = 0;
+
+static void LOAD_Callback_MenuOxideModel(struct LoadQueueSlot *lqs)
+{
+        // DramFileCallback already moved ptrDestination past the 4-byte ptr-map offset
+        g_menuOxideModelRaw = (uintptr_t)lqs->ptrDestination;
+}
+#endif
+
 // NOTE(aalhendi): ASM-verified NTSC-U 926 0x8003282c-0x80032b50.
-int LOAD_DriverMPK(struct BigHeader *bigfile, int levelLOD, void (*callback)(struct LoadQueueSlot *))
+void *LOAD_DriverMPK(struct BigHeader *bigfile, int levelLOD, void (*callback)(struct LoadQueueSlot *))
 {
         int i;
         int gameMode1;
@@ -39,6 +59,12 @@ int LOAD_DriverMPK(struct BigHeader *bigfile, int levelLOD, void (*callback)(str
         int lastFileIndexMPK;
 
 #ifdef CTR_NATIVE
+        g_menuOxideModelRaw = 0;
+        if ((gameMode1 & MAIN_MENU) != 0)
+        {
+                LOAD_AppendQueue(bigfile, LT_GETADDR, BI_RACERMODELHI + NITROS_OXIDE, NULL, LOAD_Callback_MenuOxideModel);
+        }
+
         /* Netplay: load the 1P arcade pack for EVERY connected peer's
          * character, not just player 0. Each 1P pack contains 8 kart
          * models (the picked character + 7 AIs), but the AIs differ per

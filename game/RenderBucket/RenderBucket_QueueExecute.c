@@ -39,11 +39,7 @@ static int CtrTireDebug_ShouldLog(int mask)
 }
 #endif
 
-struct RenderBucketEntry
-{
-	struct Instance *inst;
-	struct Instance *instPlayerBase;
-};
+/* struct RenderBucketEntry is defined in include/namespace_Instance.h */
 
 struct RenderBucketQueueState
 {
@@ -1628,7 +1624,7 @@ static void RenderBucket_AdvanceInstanceAnimWord(struct Instance *inst, int game
 	RenderBucket_StoreInstanceAnimWord(inst, frame);
 }
 
-static struct ModelFrame *RenderBucket_GetFrame(struct Instance *inst, struct ModelHeader *mh, struct ModelFrame **nextFrameOut, int *deltaArrayOut,
+static struct ModelFrame *RenderBucket_GetFrame(struct Instance *inst, struct ModelHeader *mh, struct ModelFrame **nextFrameOut, u32 **deltaArrayOut,
                                                 int *lastFrameAdvanceOut)
 {
 	struct ModelAnim *anim;
@@ -1645,7 +1641,7 @@ static struct ModelFrame *RenderBucket_GetFrame(struct Instance *inst, struct Mo
 
 	if (mh->ptrAnimations == 0)
 	{
-		*deltaArrayOut = mh->unk3;
+		*deltaArrayOut = (u32 *)mh->unk3;
 		return mh->ptrFrameData;
 	}
 
@@ -1663,7 +1659,7 @@ static struct ModelFrame *RenderBucket_GetFrame(struct Instance *inst, struct Mo
 	// NOTE(aalhendi): Retail 0x80070ca0-0x80070dfc checks ptrAnimations first,
 	// then carries current/next frame through s6/s1 plus ptrDeltaArray through
 	// IDPP 0xd4. Native keeps those values as explicit return values.
-	*deltaArrayOut = (int)anim->ptrDeltaArray;
+	*deltaArrayOut = anim->ptrDeltaArray;
 	frameIndex = (u16)inst->animFrame;
 	lastFrame = (anim->numFrames & 0x7fff) - 1;
 	*lastFrameAdvanceOut = lastFrame;
@@ -1702,7 +1698,7 @@ static struct RenderBucketEntry *RenderBucket_QueueDraw(struct Instance *inst, s
 	struct RenderBucketSplitState split;
 	MATRIX projectionMvp;
 	u32 queuedFlags;
-	int deltaArray;
+	u32 *deltaArray;
 	int lastFrameAdvance;
 	int lodIndex;
 	int lodExhausted;
@@ -1720,14 +1716,28 @@ static struct RenderBucketEntry *RenderBucket_QueueDraw(struct Instance *inst, s
 #ifdef CTR_NATIVE
 	// NOTE(aalhendi): Retail callers provide a valid visible-list instance and
 	// model; native keeps malformed host-side lists from trapping.
-	if (inst == 0)
+	if (inst == 0 || CTR_BAD_PTR(inst))
 		return rbi;
 
-	if (inst->model == 0)
+	if (inst->model == 0 || CTR_BAD_PTR(inst->model))
 		return rbi;
 
-	if (inst->model->headers == 0)
+	if (inst->model->headers == 0 || CTR_BAD_PTR(inst->model->headers))
 		return rbi;
+
+#if defined(__LP64__)
+	if ((uintptr_t)inst->model->headers >= 0x300000000ULL)
+	{
+		static int s_warnedHdr = 0;
+		if (s_warnedHdr < 8)
+		{
+			s_warnedHdr++;
+			Platform_LogWarn("[RenderBucket] bad model headers %p inst=%p name='%.15s' model=%p id=%d numHeaders=%d flags=0x%x\n", (void *)inst->model->headers,
+			                 (void *)inst, inst->name, (void *)inst->model, (int)inst->model->id, (int)inst->model->numHeaders, (unsigned)inst->flags);
+		}
+		return rbi;
+	}
+#endif
 #endif
 
 	queuedFlags = inst->flags;
@@ -1749,6 +1759,22 @@ static struct RenderBucketEntry *RenderBucket_QueueDraw(struct Instance *inst, s
 		idpp->instFlags = queuedFlags;
 		return rbi;
 	}
+
+#ifdef CTR_NATIVE
+	// NOTE: On LP64 an uninitialised/32-bit-packed IDPP slot can hold a garbage
+	// pushBuffer (e.g. 0x0140cabc0140ca9c) that crashes on the deref below.
+	if (CTR_BAD_PTR(pb))
+	{
+		static int s_warned = 0;
+		if (!s_warned)
+		{
+			s_warned = 1;
+			Platform_LogWarn("[RenderBucket] bad pushBuffer %p inst=%p name='%.15s' player=%d flags=0x%x\n", (void *)pb, (void *)inst, inst->name, playerIndex,
+			                 queuedFlags);
+		}
+		return rbi;
+	}
+#endif
 
 	if (queueState->lastPushBuffer != pb)
 	{
@@ -1822,17 +1848,16 @@ static struct RenderBucketEntry *RenderBucket_QueueDraw(struct Instance *inst, s
 	RenderBucket_WriteInstanceCallbackLabels(inst, queuedFlags);
 	idpp->ptrCommandList = mh->ptrCommandList;
 	idpp->ptrTexLayout = mh->ptrTexLayout;
-	idpp->ptrColorLayout = (u32)mh->ptrColors;
+	idpp->ptrColorLayout = mh->ptrColors;
 	idpp->instFlags = queuedFlags;
 	return rbi + 1;
 }
 
-void *RenderBucket_QueueLevInstances(struct CameraDC *cDC, u_long *otMem, void *rbi, char *lod, char numPlyr, int gameMode1)
+void *RenderBucket_QueueLevInstances(struct CameraDC *cDC, u_long *otMem, void *rbi, u32 lodMask, char numPlyr, int gameMode1)
 {
 	struct RenderBucketEntry *entry = (struct RenderBucketEntry *)rbi;
 	struct RenderBucketQueueState queueState = {0};
 	struct OTMem *otState = (struct OTMem *)otMem;
-	u32 lodMask = (u32)(u8)(u32)lod;
 	int count = (int)(u8)numPlyr;
 
 	// NOTE(aalhendi): ASM-verified NTSC-U 926 0x80070720-0x8007084c.
@@ -1855,10 +1880,22 @@ void *RenderBucket_QueueLevInstances(struct CameraDC *cDC, u_long *otMem, void *
 		if (visInstSrc == 0)
 			continue;
 
+#if defined(__LP64__)
+		const u32 *visInst32 = (const u32 *)visInstSrc;
+		for (; *visInst32 != 0; visInst32++)
+		{
+			struct Instance *inst = LEV_ResolveVisInst(*visInst32);
+			if (inst != NULL)
+			{
+				entry = RenderBucket_QueueDraw(inst, entry, player, lodMask, gameMode1, &queueState);
+			}
+		}
+#else
 		for (; *visInstSrc != 0; visInstSrc++)
 		{
 			entry = RenderBucket_QueueDraw(*visInstSrc, entry, player, lodMask, gameMode1, &queueState);
 		}
+#endif
 	}
 
 #ifdef CTR_NATIVE
@@ -1871,12 +1908,11 @@ void *RenderBucket_QueueLevInstances(struct CameraDC *cDC, u_long *otMem, void *
 	return entry;
 }
 
-void *RenderBucket_QueueNonLevInstances(struct Item *item, u_long *otMem, void *rbi, char *lod, char numPlyr, int gameMode1)
+void *RenderBucket_QueueNonLevInstances(struct Item *item, u_long *otMem, void *rbi, u32 lodMask, char numPlyr, int gameMode1)
 {
 	struct RenderBucketEntry *entry = (struct RenderBucketEntry *)rbi;
 	struct RenderBucketQueueState queueState = {0};
 	struct OTMem *otState = (struct OTMem *)otMem;
-	u32 lodMask = (u32)(u8)(u32)lod;
 	int count = (int)(u8)numPlyr;
 
 	// NOTE(aalhendi): ASM-verified NTSC-U 926 0x8007084c-0x80070950.
@@ -1894,7 +1930,7 @@ void *RenderBucket_QueueNonLevInstances(struct Item *item, u_long *otMem, void *
 
 	for (int player = count - 1; player >= 0; player--)
 	{
-		for (struct Item *curr = item; curr != 0; curr = curr->next)
+		for (struct Item *curr = item; curr != 0 && !CTR_BAD_PTR(curr); curr = curr->next)
 		{
 			entry = RenderBucket_QueueDraw((struct Instance *)curr, entry, player, lodMask, gameMode1, &queueState);
 		}
@@ -1984,6 +2020,8 @@ static void RenderBucket_CopyScratchColorCache(struct RenderBucketDrawContext *c
 	u32 *scratchColor = CTR_SCRATCHPAD_PTR(u32, 0x140);
 	u32 *commandList = (u32 *)ctx->idpp->ptrCommandList;
 	u32 *colorLayout = (u32 *)ctx->idpp->ptrColorLayout;
+	if (commandList == NULL || colorLayout == NULL)
+		return;
 	u32 count = commandList[0];
 
 	// NOTE(aalhendi): Retail Execute copies ptrColorLayout to scratchpad 0x140
@@ -2240,7 +2278,14 @@ static u_long *RenderBucket_GetNormalOTEntry(int activeRange, int depthMac0)
 	// (MAC0 >> 17) OT lookup at 0x8006ad88-0x8006ad98. Retail trusts QueueDraw's
 	// range producer here; native intentionally does not clamp to depthOffset
 	// because that would mask producer/consumer depth mismatches.
+#if defined(__LP64__)
+	uintptr_t base_hi = (uintptr_t)g_gpuArenaBase & 0xFFFFFFFF00000000ULL;
+	if (base_hi == 0) base_hi = 0x100000000ULL;
+	uintptr_t fullRange = base_hi | (u32)(activeRange + (depthBin << 2));
+	return (u_long *)fullRange;
+#else
 	return (u_long *)activeRange + depthBin;
+#endif
 }
 
 static u_long *RenderBucket_GetClampedOTEntry(struct RenderBucketDrawContext *ctx, int activeRange, int depthMac0)
@@ -2255,7 +2300,14 @@ static u_long *RenderBucket_GetClampedOTEntry(struct RenderBucketDrawContext *ct
 	else if (depthBin > ctx->idpp->depthOffset[1])
 		depthBin = ctx->idpp->depthOffset[1];
 
+#if defined(__LP64__)
+	uintptr_t base_hi = (uintptr_t)g_gpuArenaBase & 0xFFFFFFFF00000000ULL;
+	if (base_hi == 0) base_hi = 0x100000000ULL;
+	uintptr_t fullRange = base_hi | (u32)(activeRange + (depthBin << 2));
+	return (u_long *)fullRange;
+#else
 	return (u_long *)activeRange + depthBin;
+#endif
 }
 
 static int RenderBucket_TriangleInScreenWindow(struct RenderBucketDrawContext *ctx)
@@ -2448,7 +2500,38 @@ static struct TextureLayout *RenderBucket_GetCommandTexture(struct RenderBucketD
 	// NOTE(aalhendi): Retail only uses texture index zero as the explicit G3
 	// path, but a null texture-table entry also reaches DrawInstPrim_Normal as
 	// `a2 == 0` and emits G3. Do not reject that case here.
+#if defined(__LP64__)
+	const uint32_t *rawTexArr = (const uint32_t *)ctx->idpp->ptrTexLayout;
+	uint32_t texRel = rawTexArr[texIndex - 1];
+	if (texRel == 0)
+		return 0;
+	uintptr_t base_hi = (uintptr_t)rawTexArr & 0xFFFFFFFF00000000ULL;
+	if (base_hi == 0) base_hi = (uintptr_t)g_gpuArenaBase & 0xFFFFFFFF00000000ULL;
+	{
+		uintptr_t texAddr = base_hi | (uintptr_t)texRel;
+		uintptr_t tableAddr = (uintptr_t)rawTexArr;
+		uintptr_t delta = (texAddr > tableAddr) ? (texAddr - tableAddr) : (tableAddr - texAddr);
+		if (delta > 0x10000000ULL)
+		{
+			static int s_warnedTex = 0;
+			if (s_warnedTex < 8)
+			{
+				s_warnedTex++;
+				Platform_LogWarn("[RenderBucket] bad tex ptr %p (table=%p idx=%u rel=0x%x) inst=%p name='%.15s' model=%p\n", (void *)texAddr, (void *)rawTexArr,
+				                 (unsigned)texIndex, (unsigned)texRel, (void *)ctx->inst, ctx->inst ? ctx->inst->name : "?",
+				                 ctx->inst ? (void *)ctx->inst->model : NULL);
+				Platform_LogWarn("[RenderBucket]   tbl[0..5]=%08x %08x %08x %08x %08x %08x cmdlist=%p cmd=%08x mh=%p hdrName='%.15s' numHdr=%d\n", rawTexArr[0],
+				                 rawTexArr[1], rawTexArr[2], rawTexArr[3], rawTexArr[4], rawTexArr[5], (void *)ctx->idpp->ptrCommandList, (unsigned)command,
+				                 (void *)ctx->mh, ctx->mh ? ctx->mh->name : "?", ctx->inst && ctx->inst->model ? (int)ctx->inst->model->numHeaders : -1);
+			}
+			*isValid = 0;
+			return 0;
+		}
+		return (struct TextureLayout *)texAddr;
+	}
+#else
 	return ctx->idpp->ptrTexLayout[texIndex - 1];
+#endif
 }
 
 static int RenderBucket_OTEntryPassesDpctGate(const u_long *otEntry)
@@ -3828,6 +3911,23 @@ void RenderBucket_DrawFunc_Normal(struct RenderBucketDrawContext *ctx)
 	// NOTE(aalhendi): ASM-verified NTSC-U 926 0x8006a52c-0x8006a8e0;
 	// native uses the accepted explicit RenderBucketDrawContext command/FIFO ABI.
 	pCmd = (u32 *)ctx->idpp->ptrCommandList;
+#ifdef CTR_NATIVE
+	if (CTR_BAD_PTR(pCmd) || (((uintptr_t)pCmd & 3) != 0)
+#if defined(__LP64__)
+	    || ((uintptr_t)pCmd < 0x100000000ULL) || ((uintptr_t)pCmd >= 0x300000000ULL)
+#endif
+	)
+	{
+		static int s_warnedCmd = 0;
+		if (s_warnedCmd < 8)
+		{
+			s_warnedCmd++;
+			Platform_LogWarn("[RenderBucket] bad ptrCommandList %p inst=%p name='%.15s' model=%p mh=%p\n", (void *)pCmd, (void *)ctx->inst,
+			                 ctx->inst ? ctx->inst->name : "?", ctx->inst ? (void *)ctx->inst->model : NULL, (void *)ctx->mh);
+		}
+		return;
+	}
+#endif
 	pCmd++;
 
 	while (*pCmd != 0xffffffff)
@@ -4600,10 +4700,13 @@ static int RenderBucket_PrepareDrawContext(struct RenderBucketDrawContext *ctx, 
 	struct ModelFrame *nextFrame;
 	struct ModelAnim *anim;
 
-	if (inst == 0)
+	if (inst == 0 || CTR_BAD_PTR(inst))
 		return 0;
 
-	if (inst->model == 0)
+	if (inst->model == 0 || CTR_BAD_PTR(inst->model))
+		return 0;
+
+	if (instPlayerBase == 0 || CTR_BAD_PTR(instPlayerBase))
 		return 0;
 
 	idpp = INST_GETIDPP(instPlayerBase);
@@ -4698,7 +4801,7 @@ void RenderBucket_Execute(void *param_1, struct PrimMem *param_2)
 	// native uses the accepted explicit RenderBucketDrawContext scratch/register ABI.
 	*CTR_SCRATCHPAD_PTR(u32, 0xc) = (u32)(uintptr_t)param_2;
 	*CTR_SCRATCHPAD_PTR(u32, 0x8) = 0;
-	for (; entry->inst != 0; entry++)
+	for (; entry != 0 && entry->inst != 0 && !CTR_BAD_PTR(entry->inst); entry++)
 	{
 		struct RenderBucketDrawContext ctx = {0};
 

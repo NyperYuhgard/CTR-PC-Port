@@ -62,9 +62,10 @@ void RECTMENU_DrawRwdBlueRect_Subset(s16 *pos, int *color, u_long *ot, struct Pr
 {
 	POLY_G4 *p = (POLY_G4 *)primMem->curr;
 
-	if ((u32)p <= (u32)primMem->endMin100)
+	if (p <= (POLY_G4 *)primMem->endMin100)
 	{
 		primMem->curr = p + 1;
+		setPolyG4(p);
 
 		*(int *)&p->r0 = color[0] & 0xffffff;
 		*(int *)&p->r1 = color[1] & 0xffffff;
@@ -78,8 +79,7 @@ void RECTMENU_DrawRwdBlueRect_Subset(s16 *pos, int *color, u_long *ot, struct Pr
 		*(int *)&p->x2 = pos[0] | ((pos[1] + pos[3]) << 16);
 		*(int *)&p->x3 = (pos[0] + pos[2]) | ((pos[1] + pos[3]) << 16);
 
-		*(int *)p = (*(int *)ot & 0xffffff) | 0x8000000;
-		*(int *)ot = (int)CtrGpu_PrimToOTLink24(p);
+		addPrim(ot, p);
 	}
 }
 
@@ -918,7 +918,7 @@ void RECTMENU_ProcessState()
 	// unused
 	if (sdata->framesRemainingInMenu != 0)
 #ifdef CTR_NATIVE
-{ static int s_60fpsFramesMenu = 0; if (!IS_NATIVE_60FPS || (s_60fpsFramesMenu ^= 1)) sdata->framesRemainingInMenu--; }
+{ if FRAME_GATE_TICK() sdata->framesRemainingInMenu--; }
 #else
 sdata->framesRemainingInMenu--;
 #endif

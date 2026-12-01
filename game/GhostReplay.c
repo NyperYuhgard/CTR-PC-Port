@@ -39,7 +39,7 @@ void GhostReplay_ThTick(struct Thread *t)
 		DecalFont_DrawLine(sdata->lngStrings[LNG_CAN_NOT_SAVE_GHOST_DATA], 0x100, 0x32, 2, color);
 
 #ifdef CTR_NATIVE
-{ static int s_60fpsGhostOverflow = 0; if (!IS_NATIVE_60FPS || (s_60fpsGhostOverflow ^= 1)) sdata->ghostOverflowTextTimer--; }
+{ if FRAME_GATE_TICK() sdata->ghostOverflowTextTimer--; }
 #else
 sdata->ghostOverflowTextTimer--;
 #endif
@@ -217,7 +217,7 @@ sdata->ghostOverflowTextTimer--;
 			}
 		}
 
-		tape->numPacketsInArray = ((u32)packet - (u32)&tape->packets[0]) >> 4;
+		tape->numPacketsInArray = (int)(packet - &tape->packets[0]);
 
 		tape->numPacketsInArray -= 1;
 
@@ -501,8 +501,10 @@ void GhostReplay_Init1(void)
 		// characterID and model
 		charID = data.characterIDs[i + 1];
 		model = VehBirth_GetModelByName(data.MetaDataCharacters[charID].name_Debug);
+		if (model == NULL)
+			model = gGT->modelPtr[0];
 
-		inst = INSTANCE_Birth3D(model, model->name, t);
+		inst = INSTANCE_Birth3D(model, model ? model->name : NULL, t);
 		t->inst = inst;
 
 		// Ptr Model "Wake"

@@ -36,9 +36,9 @@ void PROC_DestroyObject(void *object, int threadFlags)
 		myPool = &sdata->gGT->JitPools.smallStack;
 
 	// in allocation, "next" and "prev" are abstracted
-	// with obj+=8, so not all structs need "next" and "prev",
-	// now subtract 8 bytes to access those two pointers
-	object = (void *)((u8 *)object - 8);
+	// with obj+=sizeof(struct Item), so not all structs need "next" and "prev",
+	// now subtract sizeof(struct Item) to access those two pointers
+	object = (void *)((uintptr_t)object - sizeof(struct Item));
 
 	// add object back to free list
 	LIST_AddFront(&myPool->free, (struct Item *)object);
@@ -185,15 +185,15 @@ struct Thread *PROC_BirthWithObject(int flags, void *funcThTick, const char *nam
 	if (bucketID >= NUM_BUCKETS)
 	{
 		if (stackObj != 0)
-			PROC_DestroyObject((void *)((u32)stackObj + 8), flags);
+			PROC_DestroyObject((void *)((uintptr_t)stackObj + sizeof(struct Item)), flags);
 		return 0;
 	}
 
 	// validate size fits in pool
-	if ((u32)(flags >> 0x10) >= (stackPool->itemSize - 8))
+	if ((u32)(flags >> 0x10) > (stackPool->itemSize - sizeof(struct Item)))
 	{
 		if (stackObj != 0)
-			PROC_DestroyObject((void *)((u32)stackObj + 8), flags);
+			PROC_DestroyObject((void *)((uintptr_t)stackObj + sizeof(struct Item)), flags);
 		return 0;
 	}
 
@@ -207,7 +207,7 @@ struct Thread *PROC_BirthWithObject(int flags, void *funcThTick, const char *nam
 	// check thread allocated
 	if (th == 0)
 	{
-		PROC_DestroyObject((void *)((u32)stackObj + 8), flags);
+		PROC_DestroyObject((void *)((uintptr_t)stackObj + sizeof(struct Item)), flags);
 		return 0;
 	}
 
@@ -253,7 +253,7 @@ struct Thread *PROC_BirthWithObject(int flags, void *funcThTick, const char *nam
 	// set remaining fields AFTER linking (ASM order)
 	th->funcThTick = funcThTick;
 	th->name = name;
-	th->object = (void *)(((u32)stackObj) + 8);
+	th->object = (void *)((uintptr_t)stackObj + sizeof(struct Item));
 
 	return th;
 }
@@ -361,7 +361,7 @@ void PROC_PerBspLeaf_CheckInstances(struct BSP *bspLeaf, struct ScratchpadStruct
 	struct InstDef *instDef;
 	void (*callback)(struct ScratchpadStruct *, void *);
 
-	bspHitbox = bspLeaf->data.leaf.bspHitboxArray;
+	bspHitbox = BSP_LEAF_HITBOX(bspLeaf);
 	if (bspHitbox == NULL)
 		return;
 
@@ -373,8 +373,8 @@ void PROC_PerBspLeaf_CheckInstances(struct BSP *bspLeaf, struct ScratchpadStruct
 		if ((bspHitbox->flag & 0x80) == 0)
 			continue;
 
-		instDef = bspHitbox->data.hitbox.instDef;
-		if ((instDef != NULL) && ((instDef->ptrInstance->flags & 0xf) == 0))
+		instDef = BSP_HITBOX_INSTDEF(bspHitbox);
+		if ((instDef != NULL) && (instDef->ptrInstance != NULL) && ((instDef->ptrInstance->flags & 0xf) == 0))
 			continue;
 
 		distX = (int)sps->Input1.pos[0] - (int)bspHitbox->data.hitbox.unkShort[0];
@@ -402,7 +402,7 @@ void PROC_PerBspLeaf_CheckInstances(struct BSP *bspLeaf, struct ScratchpadStruct
 		sps->Union.ThBuckColl.distance[1] = distY;
 		sps->Union.ThBuckColl.distance[2] = distZ;
 
-		callback = (void (*)(struct ScratchpadStruct *, void *))sps->Union.ThBuckColl.funcCallback;
+		callback = (void (*)(struct ScratchpadStruct *, void *))SPS_GET_THBUCK_CALLBACK(sps);
 		callback(sps, bspHitbox);
 	}
 }
@@ -483,7 +483,7 @@ void PROC_CollideHitboxWithBucket(struct Thread *collThread, struct ScratchpadSt
 		sps->Union.ThBuckColl.distance[1] = distY;
 		sps->Union.ThBuckColl.distance[2] = distZ;
 
-		callback = (void (*)(struct ScratchpadStruct *, void *))sps->Union.ThBuckColl.funcCallback;
+		callback = (void (*)(struct ScratchpadStruct *, void *))SPS_GET_THBUCK_CALLBACK(sps);
 		callback(sps, collThread);
 	}
 }
@@ -512,11 +512,26 @@ void ThTick_RunBucket(struct Thread *thread)
 	struct Thread *pending[THTICK_MAX_PENDING];
 	int count = 0;
 
+	struct Thread *dbgPrev = NULL;
 	ThTick_PushPending(pending, &count, thread);
 
 	while (count > 0)
 	{
 		struct Thread *t = pending[--count];
+#ifdef CTR_NATIVE
+		if (CTR_BAD_PTR(t)
+#if defined(__LP64__)
+		    || ((uintptr_t)t >> 48) != 0
+#endif
+		)
+		{
+			Platform_LogWarn("[PROC] bad thread %p after prev=%p name=%s flags=%x tick=%p obj=%p",
+				(void *)t, (void *)dbgPrev, dbgPrev ? dbgPrev->name : "?", dbgPrev ? (unsigned)dbgPrev->flags : 0,
+				dbgPrev ? (void *)dbgPrev->funcThTick : NULL, dbgPrev ? dbgPrev->object : NULL);
+			continue;
+		}
+		dbgPrev = t;
+#endif
 
 		ThTick_PushPending(pending, &count, t->siblingThread);
 
@@ -526,7 +541,7 @@ void ThTick_RunBucket(struct Thread *thread)
 		if (t->cooldownFrameCount != 0)
 		{
 #ifdef CTR_NATIVE
-{ static int s_60fpsProcCooldown = 0; if (!IS_NATIVE_60FPS || (s_60fpsProcCooldown ^= 1)) t->cooldownFrameCount--; }
+{ if FRAME_GATE_TICK() t->cooldownFrameCount--; }
 #else
 t->cooldownFrameCount--;
 #endif
@@ -534,7 +549,9 @@ t->cooldownFrameCount--;
 		}
 
 		if (t->funcThTick != NULL)
+		{
 			t->funcThTick(t);
+		}
 
 		ThTick_PushPending(pending, &count, t->childThread);
 	}

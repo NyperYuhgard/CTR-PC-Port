@@ -40,7 +40,7 @@ void UI_TrackerSelf(struct Driver *d)
 	    (d->thTrackingMe == 0))
 	{
 		// clear type of object tracking the player
-		data.trackerType[driverid] = (s16)(int)NULL;
+		data.trackerType[driverid] = 0;
 		return;
 	}
 
@@ -110,7 +110,7 @@ LAB_8004fe8c:
 	if (timer != 0)
 	{
 #ifdef CTR_NATIVE
-{ static int s_60fpsTrackerTimer = 0; if (!IS_NATIVE_60FPS || (s_60fpsTrackerTimer ^= 1)) data.trackerTimer[driverid]--; }
+{ if FRAME_GATE_TICK() data.trackerTimer[driverid]--; }
 #else
 data.trackerTimer[driverid]--;
 #endif

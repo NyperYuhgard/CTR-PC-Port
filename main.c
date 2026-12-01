@@ -37,9 +37,12 @@
 #include "platform/native_mods.h"
 #include "platform/native_netplay.h"
 
+#if !defined(__GNUC__) || defined(__LP64__)
+#undef _Static_assert
+#define _Static_assert(...)
 #ifndef __GNUC__
-#define _Static_assert(x)
 #define __attribute__(x)
+#endif
 #endif
 
 #define RECT RECT16
@@ -194,8 +197,48 @@ internal void NativeArg_DefaultNetplayArgs(struct NativeNetplayArgs *args)
         snprintf(args->playerName, sizeof(args->playerName) - 1, "Player");
 }
 
+#if !defined(_WIN32)
+#include <signal.h>
+#include <execinfo.h>
+#include <time.h>
+
+static void ctr_crash_handler(int sig)
+{
+        void *callstack[128];
+        int frames = backtrace(callstack, 128);
+        char **strs = backtrace_symbols(callstack, frames);
+        FILE *f = NULL;
+        const char *home = getenv("HOME");
+        if (home && home[0]) {
+                char path[512];
+                snprintf(path, sizeof(path), "%s/Library/Logs/CTR Native/ctr_crash.log", home);
+                f = fopen(path, "a");
+        }
+        if (!f) f = fopen("/tmp/ctr_crash.log", "a");
+        if (!f) f = stderr;
+        fprintf(f, "\n==== CRASH at unix time %ld ====\nCRASH SIGNAL %d (%s)\n", (long)time(NULL), sig, strsignal(sig));
+        fprintf(stderr, "\n[CTR NATIVE CRASH] SIGNAL %d (%s)\n", sig, strsignal(sig));
+        for (int i = 0; i < frames; i++) {
+                fprintf(f, "%s\n", strs[i]);
+                fprintf(stderr, "  %s\n", strs[i]);
+        }
+        fflush(f);
+        fflush(stderr);
+        if (f != stderr) fclose(f);
+        signal(sig, SIG_DFL);
+        raise(sig);
+}
+#endif
+
 int main(int argc, char *argv[])
 {
+#if !defined(_WIN32)
+        signal(SIGSEGV, ctr_crash_handler);
+        signal(SIGBUS, ctr_crash_handler);
+        signal(SIGABRT, ctr_crash_handler);
+        signal(SIGILL, ctr_crash_handler);
+        signal(SIGFPE, ctr_crash_handler);
+#endif
         struct NativeNetplayArgs netplayArgs;
 
         NativeArg_DefaultNetplayArgs(&netplayArgs);
@@ -316,10 +359,12 @@ int main(int argc, char *argv[])
 
 #ifdef USE_16BY9
         printf("[CTR Native] Widescreen\n");
-        Platform_Init("Crash Team Racing", 1280, 720);
+        if (!Platform_Init("Crash Team Racing", 1280, 720))
+                return NativeConsole_Return(1);
 #else
         printf("[CTR Native] 4:3\n");
-        Platform_Init("Crash Team Racing", 800, 600);
+        if (!Platform_Init("Crash Team Racing", 800, 600))
+                return NativeConsole_Return(1);
 #endif
 
         // Load configuration (settings, key bindings)

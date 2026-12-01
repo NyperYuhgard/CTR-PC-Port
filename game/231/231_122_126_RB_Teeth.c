@@ -50,7 +50,7 @@ void RB_Teeth_BSP_Callback(struct ScratchpadStruct *sps, struct Thread *weaponTh
 		}
 	}
 
-	teethTh = sps->Union.ThBuckColl.thread;
+	teethTh = SPS_GET_THBUCK_THREAD(sps);
 
 	weaponInst = weaponThread->inst;
 
@@ -91,7 +91,7 @@ void RB_Teeth_ThTick(struct Thread *t)
 	teeth = t->object;
 	inst = t->inst;
 
-#define SPS ((struct ScratchpadStruct *)0x1f800108)
+#define SPS CTR_SCRATCHPAD_PTR(struct ScratchpadStruct, 0x108)
 
 	// if door is not moving
 	if (teeth->direction == 0)
@@ -128,7 +128,7 @@ void RB_Teeth_ThTick(struct Thread *t)
 	{
 		// modify animation index by direction
 #ifdef CTR_NATIVE
-		{ static int s_60fpsTeethToggle = 0; if (!IS_NATIVE_60FPS || (s_60fpsTeethToggle ^= 1)) inst->animFrame = inst->animFrame + teeth->direction; }
+		{ if FRAME_GATE_TICK() inst->animFrame = inst->animFrame + teeth->direction; }
 #else
 		inst->animFrame = inst->animFrame + teeth->direction;
 #endif
@@ -186,8 +186,8 @@ void RB_Teeth_ThTick(struct Thread *t)
 
 	SPS->Input1.modelID = STATIC_TEETH;
 
-	SPS->Union.ThBuckColl.thread = t;
-	SPS->Union.ThBuckColl.funcCallback = RB_Teeth_BSP_Callback;
+	SPS_SET_THBUCK_THREAD(SPS, t);
+	SPS_SET_THBUCK_CALLBACK(SPS, RB_Teeth_BSP_Callback);
 
 	// If door wants to close, but Player or Mine
 	// is in the way, then do not force the doors to close

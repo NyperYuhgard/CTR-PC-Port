@@ -105,7 +105,7 @@ LAB_800adc08:;
         {
                 if (tw->frameCount_Blind != 0)
 #ifdef CTR_NATIVE
-{ static int s_60fpsFrameBlind = 0; if (!IS_NATIVE_60FPS || (s_60fpsFrameBlind ^= 1)) tw->frameCount_Blind--; }
+{ if FRAME_GATE_TICK() tw->frameCount_Blind--; }
 #else
 tw->frameCount_Blind--;
 #endif
@@ -129,7 +129,7 @@ tw->frameCount_Blind--;
                 else
                 {
 #ifdef CTR_NATIVE
-{ static int s_60fpsSeekMine = 0; if (!IS_NATIVE_60FPS || (s_60fpsSeekMine ^= 1)) tw->framesSeekMine--; }
+{ if FRAME_GATE_TICK() tw->framesSeekMine--; }
 #else
 tw->framesSeekMine--;
 #endif
@@ -203,7 +203,7 @@ tw->framesSeekMine--;
         {
                 // increment animation frame
 #ifdef CTR_NATIVE
-                { static int s_60fpsMovingExplosiveToggle = 0; if (!IS_NATIVE_60FPS || (s_60fpsMovingExplosiveToggle ^= 1)) inst->animFrame += 1; }
+                { if FRAME_GATE_TICK() inst->animFrame += 1; }
 #else
                 inst->animFrame += 1;
 #endif
@@ -227,12 +227,9 @@ tw->framesSeekMine--;
 // Make Instane in Particle Pool
         struct Particle *p;
         // NOTE(aalhendi): Native uses retail emitter bytes from 0x800b2ae4.
-#ifdef CTR_NATIVE
-        static int s_60fpsMissileToggle = 0;
-        if (IS_NATIVE_60FPS && !(s_60fpsMissileToggle ^= 1))
-                return;
-#endif
-        p = Particle_Init(0, gGT->iconGroup[0], &R231.emSet_Missile[0]);
+        // Only the smoke trail is throttled in 60fps; the missile itself
+        // (steering, movement, collision) must run on every tick.
+        p = FRAME_GATE_TICK() ? Particle_Init(0, gGT->iconGroup[0], &R231.emSet_Missile[0]) : 0;
 
                 if (p != 0)
                 {
@@ -275,7 +272,7 @@ tw->framesSeekMine--;
         posB[1] = inst->matrix.t[1] + 0x100;
         posB[2] = inst->matrix.t[2];
 
-        struct ScratchpadStruct *sps = (struct ScratchpadStruct *)0x1f800108;
+        struct ScratchpadStruct *sps = CTR_SCRATCHPAD_PTR(struct ScratchpadStruct, 0x108);
 
         sps->Union.QuadBlockColl.searchFlags = 0x41;
         sps->Union.QuadBlockColl.qbFlagsWanted = 0x1040;
@@ -286,7 +283,7 @@ tw->framesSeekMine--;
                 sps->Union.QuadBlockColl.searchFlags = 0x43;
         }
 
-        sps->ptr_mesh_info = gGT->level1->ptr_mesh_info;
+        SPS_SET_MESHINFO(sps, gGT->level1->ptr_mesh_info);
 
         COLL_SearchBSP_CallbackQUADBLK((u32 *)&posA, (u32 *)&posB, sps, 0);
 
@@ -372,10 +369,10 @@ tw->framesSeekMine--;
                 if (ret == 1)
                 {
                         struct InstDef *instDef;
-                        struct BSP *bspHitbox = sps->bspHitbox;
+                        struct BSP *bspHitbox = SPS_GET_BSPHITBOX(sps);
 
                         // copy/paste from Potion_InAir
-                        if ((((bspHitbox->flag & 0x80) != 0) && (instDef = bspHitbox->data.hitbox.instDef, instDef != 0)) &&
+                        if (((bspHitbox != NULL && (bspHitbox->flag & 0x80) != 0) && (instDef = BSP_HITBOX_INSTDEF(bspHitbox), instDef != 0)) &&
 
                             (((instDef->ptrInstance != 0) && (instDef->modelID == STATIC_TEETH))))
                         {
@@ -406,7 +403,7 @@ tw->framesSeekMine--;
                         LAB_800ae440:
                                 if (tw->frameCount_DontHurtParent != 0)
 #ifdef CTR_NATIVE
-{ static int s_60fpsDontHurtParent = 0; if (!IS_NATIVE_60FPS || (s_60fpsDontHurtParent ^= 1)) tw->frameCount_DontHurtParent--; }
+{ if FRAME_GATE_TICK() tw->frameCount_DontHurtParent--; }
 #else
 tw->frameCount_DontHurtParent--;
 #endif
