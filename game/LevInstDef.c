@@ -1,6 +1,10 @@
 #include <common.h>
 
 
+#if defined(__LP64__)
+void LOAD_NativeRestoreInstDefPtrArray(struct Level *lev);
+#endif
+
 void LevInstDef_UnPack(struct mesh_info *ptr_mesh_info)
 {
 	// NOTE(aalhendi): ASM-verified NTSC-U 926 0x8003116c-0x80031268.
@@ -32,6 +36,9 @@ void LevInstDef_UnPack(struct mesh_info *ptr_mesh_info)
 #endif
 
 	level1 = sdata->gGT->level1;
+#if defined(__LP64__)
+	if (level1 != NULL) LOAD_NativeRestoreInstDefPtrArray(level1);
+#endif
 
 	if (level1 != NULL && level1->ptrInstDefPtrArray != NULL)
 	{

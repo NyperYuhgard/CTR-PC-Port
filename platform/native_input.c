@@ -493,7 +493,7 @@ internal s32 NativeInput_FindSlotForDeviceIndex(Sint32 deviceIndex)
 
 	for (slot = 0; slot < NATIVE_INPUT_PHYSICAL_SLOT_COUNT; slot++)
 	{
-		if ((s_controllerToSlotMapping[slot] < 0) && (s_controllers[slot].controller == NULL) && ((s_activeKeyboardControllers & (1 << slot)) == 0) && ((s_disabledSlots & (1 << slot)) == 0))
+		if ((s_controllerToSlotMapping[slot] < 0) && (s_controllers[slot].controller == NULL) && ((s_disabledSlots & (1 << slot)) == 0))
 			return slot;
 	}
 

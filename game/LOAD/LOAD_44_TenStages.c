@@ -199,6 +199,16 @@ static struct VisMem s_nativeVisMem[2];
 static struct Model *s_nativeLevModels[2][256];
 static struct InstDef s_nativeInstDefs[2][256];
 static struct InstDef *s_nativeInstDefPtrArray[2][256];
+static struct InstDef *s_nativeInstDefPtrArrayOrig[2][256];
+
+/* Restore pristine InstDef pointers (undoes any earlier UnPack), so restart is safe. */
+void LOAD_NativeRestoreInstDefPtrArray(struct Level *lev)
+{
+	int s;
+	for (s = 0; s < 2; s++)
+		if (lev == &s_nativeLevel[s] && lev->ptrInstDefPtrArray == s_nativeInstDefPtrArray[s])
+			memcpy(s_nativeInstDefPtrArray[s], s_nativeInstDefPtrArrayOrig[s], sizeof(s_nativeInstDefPtrArray[s]));
+}
 static struct SpawnType1 s_nativeSpawnType1[2];
 static struct SpawnType2 s_nativeSpawnType2[2][32];
 static struct SpawnType2 s_nativeSpawnType2_PosRot[2][32];
@@ -339,6 +349,7 @@ struct Level *LOAD_NativeLevel_Build(void *rawFile, int slot)
                         pIdx++;
                 }
                 s_nativeInstDefPtrArray[s][pIdx] = NULL;
+                memcpy(s_nativeInstDefPtrArrayOrig[s], s_nativeInstDefPtrArray[s], sizeof(s_nativeInstDefPtrArray[s]));
                 s_nativeLevel[s].ptrInstDefPtrArray = s_nativeInstDefPtrArray[s];
         }
 
