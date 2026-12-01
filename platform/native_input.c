@@ -474,9 +474,13 @@ internal void NativeInput_ApplyKeyboard(s32 slot, u16 keyboardButtons)
 	if (((s_activeKeyboardControllers & (1 << slot)) == 0))
 		return;
 
-	snapshot->connected = 1;
-	snapshot->status = 0;
-	snapshot->id = NATIVE_INPUT_PAD_DIGITAL;
+	/* Keep analog id/sticks when a gamepad already filled this slot. */
+	if (snapshot->connected == 0)
+	{
+		snapshot->connected = 1;
+		snapshot->status = 0;
+		snapshot->id = NATIVE_INPUT_PAD_DIGITAL;
+	}
 	buttons = NativeInput_GetSnapshotButtons(snapshot);
 	NativeInput_SetSnapshotButtons(snapshot, buttons & keyboardButtons);
 }
